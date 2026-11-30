@@ -12,8 +12,9 @@ Salida por documento (output/<nombre-pdf>/):
                      planos/esquemas, con perdida solo para fotos)
     tables/          Cada tabla en .md y .csv
     refs.md          Referencias cruzadas: id -> pagina, posicion, seccion, texto ancla
-    manifest.json    Metadatos completos (bbox, etiquetas, OCR, formato)
-    _validacion.md   Cobertura de palabras PDF vs salida, OCR y avisos
+    avisos.md        Avisos de seguridad (recuadros con icono de color): pagina, nivel y texto
+    manifest.json    Metadatos completos (bbox, etiquetas, OCR, formato, avisos)
+    _validacion.md   Cobertura de palabras PDF vs salida, orden de lectura, OCR y avisos
 
 El texto nativo del PDF nunca se modifica. Lo leido por OCR se marca siempre
 como ⟨ocr⟩ con su confianza, porque es una lectura de maquina, no texto original.
@@ -27,6 +28,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import hashlib
 import io
@@ -173,10 +175,31 @@ OCR_MIN_CONF = 50            # palabras OCR por debajo se descartan como ruido
 OCR_DOUBT_CONF = 75          # por debajo se listan como "dudosas"
 OCR_FIG_MIN_MEAN = 70        # figura cuyo OCR tiene media inferior = foto/textura sin texto real
 OCR_FIG_MIN_PX = 120        # no se hace OCR de imagenes mas pequenas
+CALLOUT_MIN_W = 80           # pt: recuadro de aviso minimo (ancho)
+CALLOUT_MIN_H = 14           # pt: ... y alto
+CALLOUT_ICON_ZONE = 120      # pt: franja izquierda del recuadro donde va el icono (o 30 % del ancho)
+CALLOUT_MIN_COLOR_PX = 25    # pixeles de color (a 96 ppp) para decir que el icono tiene color
+CALLOUT_DPI = 96
+# tono (0-255, como el canal H de Pillow) -> nombre del color
+CALLOUT_HUES = (("rojo", 0, 11), ("naranja", 11, 28), ("amarillo", 28, 47), ("verde", 47, 120),
+                ("azul", 120, 185), ("morado", 185, 244), ("rojo", 244, 256))
+CALLOUT_SAFETY = ("rojo", "naranja", "amarillo")
+# convencion habitual (ANSI Z535 / ISO 3864): solo orientativa, la manda la leyenda del PDF
+CALLOUT_CONVENTION = {"rojo": "peligro (DANGER)", "naranja": "advertencia (WARNING)",
+                      "amarillo": "precaución (CAUTION)", "azul": "aviso u obligación (NOTICE)",
+                      "verde": "instrucciones de seguridad o primeros auxilios"}
+# palabra con la que empieza un recuadro de la leyenda de avisos ("Danger: indica...")
+LEVEL_WORDS = {
+    "danger", "warning", "caution", "notice", "peligro", "advertencia", "precaución", "precaucion",
+    "atención", "atencion", "aviso", "gefahr", "warnung", "vorsicht", "achtung", "avertissement",
+    "attention", "pericolo", "avvertenza", "attenzione", "perigo", "cuidado", "gevaar",
+    "waarschuwing", "voorzichtig", "perill", "advertència", "atenció", "precaució",
+}
 TESSDATA_URL = "https://github.com/tesseract-ocr/tessdata_fast/raw/main/{}.traineddata"
 KIT_DIR = Path(__file__).resolve().parent.parent
 WORKERS = max(1, min(8, os.cpu_count() or 1))   # hilos en paralelo para WebP y OCR de figuras
 BULLETS = "•●▪■◦‣∙·"
+ITEM_NUMBER = re.compile(r"^(\d{1,3})[.)]$")   # "3." o "3)": numero de un elemento de lista
 POS_V = ("sup", "centro", "inf")
 POS_H = ("izq", "centro", "dcha")
 
@@ -418,8 +441,106 @@ def is_page_number(txt):
     return re.fullmatch(r"(p[aá]g(ina)?\.?\s*)?\d{1,4}(\s*(/|de|of)\s*\d{1,4})?", txt.strip().lower()) is not None
 
 
+# ----------------------------------------------------------------- avisos de seguridad
+def find_callouts(page, drawings, words, tables_rects):
+    """Recuadros de aviso: fondo claro relleno (no blanco) con texto dentro. Las piezas pegadas
+    del mismo color (celda del icono + celdas del texto) forman un solo recuadro. El color del
+    icono se decide aparte (callout_color)."""
+    pr = page.rect
+    by_fill = {}
+    for d in drawings:
+        f = d.get("fill")
+        items = d.get("items") or []
+        if not f or len(f) != 3 or not items or any(it[0] not in ("re", "qu") for it in items):
+            continue
+        if min(f) < 0.75 or min(f) > 0.985:        # claro, pero no blanco
+            continue
+        r = pymupdf.Rect(d["rect"]) & pr
+        if r.is_empty or r.width < 4 or r.height < 4:
+            continue
+        by_fill.setdefault(tuple(round(v, 2) for v in f), []).append(r)
+    out = []
+    for f, rs in by_fill.items():
+        for box in merge_rects(rs, tol=1.5):
+            if box.width < CALLOUT_MIN_W or box.height < CALLOUT_MIN_H or box.get_area() > pr.get_area() * 0.6:
+                continue
+            if any(overlap_ratio(box, t) > 0.3 or overlap_ratio(t, box) > 0.3 for t in tables_rects):
+                continue
+            if sum(1 for w in words if center_in(pymupdf.Rect(w[:4]), box)) < 3:
+                continue
+            zone = pymupdf.Rect(box.x0, box.y0, box.x0 + min(CALLOUT_ICON_ZONE, box.width * 0.3), box.y1)
+            out.append({"rect": box, "fill": f, "zone": zone})
+    out.sort(key=lambda c: (round(c["rect"].y0), c["rect"].x0))
+    return out
+
+
+def callout_color(page, c, image_rects, drawings=()):
+    """Color dominante del icono (franja izquierda del recuadro). Solo cuenta lo que cabe ENTERO en
+    la franja: una etiqueta amarilla que empieza ahi y sigue a la derecha no es el icono. Si en la
+    franja no hay color, se mira el recuadro entero sin sus imagenes (franja de titulo o texto en
+    color), pero solo cuentan los colores de seguridad: un enlace azul no convierte una nota en aviso."""
+    from PIL import ImageChops, ImageDraw
+
+    def dominant(rect, blank):
+        pix = page.get_pixmap(clip=rect, dpi=CALLOUT_DPI, alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        k = CALLOUT_DPI / 72
+        if blank:
+            dr = ImageDraw.Draw(img)
+            for b in blank:
+                dr.rectangle([(b.x0 - rect.x0) * k, (b.y0 - rect.y0) * k,
+                              (b.x1 - rect.x0) * k, (b.y1 - rect.y0) * k], fill=(255, 255, 255))
+        h, s, v = img.convert("HSV").split()
+        mask = ImageChops.multiply(s.point(lambda x: 255 if x >= 115 else 0),
+                                   v.point(lambda x: 255 if x >= 115 else 0))
+        hist = h.histogram(mask=mask)
+        counts = Counter()
+        for name, lo, hi in CALLOUT_HUES:
+            counts[name] += sum(hist[lo:hi])
+        return counts.most_common(1)[0] if counts else (None, 0)
+
+    box, zone = c["rect"], c["zone"]
+    inside = [r for r in image_rects if center_in(r, box)]
+
+    def contained(r):
+        return r.x0 >= zone.x0 - 1 and r.y0 >= zone.y0 - 1 and r.x1 <= zone.x1 + 1 and r.y1 <= zone.y1 + 1
+
+    # objetos que entran en la franja pero no caben en ella (sin contar el fondo del recuadro)
+    spill = [r for r in inside if r.intersects(zone) and not contained(r)]
+    for d in drawings:
+        r = pymupdf.Rect(d["rect"])
+        if r.intersects(zone) and not contained(r) and not is_callout_part(d, c):
+            spill.append(r)
+    name, n = dominant(zone, spill)
+    if name and n >= CALLOUT_MIN_COLOR_PX:
+        return name
+    name, n = dominant(box, [r for r in inside if not center_in(r, zone)])
+    if name in CALLOUT_SAFETY and n >= max(CALLOUT_MIN_COLOR_PX, box.get_area() * (CALLOUT_DPI / 72) ** 2 * 0.002):
+        return name
+    return None
+
+
+def is_callout_part(d, c):
+    """Dibujo que forma parte del recuadro de aviso (fondo, marco o icono): no es una figura."""
+    r, box = pymupdf.Rect(d["rect"]), c["rect"]
+    if not (r.x0 >= box.x0 - 1.5 and r.y0 >= box.y0 - 1.5 and r.x1 <= box.x1 + 1.5 and r.y1 <= box.y1 + 1.5):
+        return False
+    if center_in(r, c["zone"]) and max(r.width, r.height) <= CALLOUT_ICON_ZONE:
+        return True                                  # icono vectorial
+    if overlap_ratio(box, r) > 0.9:
+        return True                                  # marco del recuadro
+    f = d.get("fill")
+    return bool(f) and len(f) == 3 and min(f) >= 0.75 and all(it[0] in ("re", "qu") for it in d.get("items") or [])
+
+
+def callout_marker(c):
+    if c.get("meaning"):
+        return f"*⚠ {c['id']} · aviso de color {c['color']} → {c['meaning']} (leyenda p{c['legend_page']})*"
+    return f"*⚠ {c['id']} · aviso de color {c['color']} (significado en INDICE)*"
+
+
 # ----------------------------------------------------------------- figuras
-def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None):
+def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_zones=()):
     pr = page.rect
     figs = []  # dict(rect, xrefs, kind)
 
@@ -427,6 +548,8 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None):
         r = pymupdf.Rect(info["bbox"]) & pr
         if r.is_empty or r.width < MIN_FIG_SIDE or r.height < MIN_FIG_SIDE:
             continue
+        if any(center_in(r, z) and max(r.width, r.height) <= CALLOUT_ICON_ZONE for z in skip_zones):
+            continue                                 # icono de un recuadro de aviso
         figs.append({"rect": r, "xrefs": [info.get("xref", 0)], "kind": "raster",
                      "transform": info.get("transform")})
 
@@ -1059,6 +1182,98 @@ def reading_order(blocks):
     return cut(blocks)
 
 
+def continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, figs):
+    """Pares (ultima palabra de una linea, primera de la linea que va JUSTO debajo en la misma
+    columna). En la salida deben seguir juntos: si no, el orden de lectura ha mezclado el texto
+    (leyenda a dos columnas, trozo de parrafo descolocado). Solo cuenta si hay un unico candidato
+    debajo: con dos (p. ej. dos columnas bajo un titulo ancho) no se adivina."""
+    lines = []
+    for b in text_blocks:
+        for ln in b["lines"]:
+            raw = "".join(s["text"] for s in ln["spans"]).strip()
+            ws = words_of(raw)
+            if not ws:
+                continue
+            lr = pymupdf.Rect(ln["bbox"])
+            in_margin = lr.y1 < pr.height * MARGIN_RATIO or lr.y0 > pr.height * (1 - MARGIN_RATIO)
+            if in_margin and (is_page_number(raw) or norm_furniture(raw) in furniture_constant):
+                continue
+            if any(center_in(lr, t) for t in tables_rects) or any(center_in(lr, f["rect"]) for f in figs):
+                continue
+            lines.append((lr, ws))
+    if not lines:
+        return []
+    # busqueda por ventana vertical (bisect): una pagina de plano con miles de textos no se
+    # compara todo con todo
+    by_y = sorted(lines, key=lambda t: t[0].y0)
+    ys = [t[0].y0 for t in by_y]
+    hmax = max(t[0].height for t in lines)
+
+    def window(lo, hi):
+        return by_y[bisect.bisect_left(ys, lo):bisect.bisect_right(ys, hi)]
+
+    def same_row(p, q):
+        h = max(min(p.height, q.height), 0.1)
+        return abs((p.y0 + p.y1) - (q.y0 + q.y1)) / 2 <= 0.3 * h
+
+    def neighbour(r, side):
+        """Otro trozo en la misma fila, pegado por la izquierda o la derecha (indice: el numero
+        de apartado y su titulo). Entonces la linea no sigue debajo, sigue al lado."""
+        h = max(r.height, 0.1)
+        for q, _ in window(r.y0 - hmax, r.y0 + hmax):
+            if q is r or not same_row(q, r):
+                continue
+            gap = (q.x0 - r.x1) if side == "dcha" else (r.x0 - q.x1)
+            if -1 <= gap <= 3 * h:
+                return True
+        return False
+
+    out = []
+    for a, wa in lines:
+        h = max(a.height, 0.1)
+        below = [(b, wb) for b, wb in window(a.y1 - 0.5 * h, a.y1 + 0.6 * h)
+                 if b.y0 > a.y0 + 0.5 * h and -0.5 * h <= b.y0 - a.y1 <= 0.6 * h
+                 and a.x0 - 2 <= b.x0 < a.x1 and abs(b.height - h) <= 0.35 * h]
+        if len(below) != 1 or neighbour(a, "dcha") or neighbour(below[0][0], "izq"):
+            continue
+        wb = below[0][1]
+        # si debajo empieza otro elemento numerado, solo es continuacion si es el numero siguiente
+        # (en una leyenda por filas, debajo del 1 esta el 3 y lo que sigue al 1 es el 2)
+        nb = ITEM_NUMBER.match(wb[0])
+        if nb:
+            na = ITEM_NUMBER.match(wa[0])
+            if not na or int(nb.group(1)) != int(na.group(1)) + 1:
+                continue
+        out.append((wa[-1], wb[0]))
+    return out
+
+
+def item_numbers(plain):
+    """Numeros de los elementos de lista ("3. Texto", "- 3) Texto") en el orden en que quedan
+    escritos, sin contar las filas de tablas."""
+    out = []
+    for ln in plain.split("\n"):
+        s = ln.strip()
+        if s.startswith("|"):
+            continue
+        m = re.match(r"^(?:-\s+)?(\d{1,3})[.)]\s", s)
+        if m:
+            out.append(int(m.group(1)))
+    return out
+
+
+def list_drops(seq):
+    """Veces que una lista numerada baja sin volver a empezar en 0/1 y el numero al que baja
+    continua un elemento anterior que aun no tenia siguiente (1, 4, 2: el 2 sigue al 1). Asi un
+    titulo numerado entre dos listas ("26. ...", "3. Apartado", "1. ...") no cuenta como desorden."""
+    drops, last = 0, {}
+    for i, y in enumerate(seq):
+        if i and y < seq[i - 1] and y > 1 and (y - 1) in last and last[y - 1] > last.get(y, -1):
+            drops += 1
+        last[y] = i
+    return drops
+
+
 def table_markdown(rows):
     if not rows:
         return ""
@@ -1086,9 +1301,11 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         (out / sub).mkdir(parents=True, exist_ok=True)
         for old in (out / sub).glob("*"):
             old.unlink()
+    (out / "avisos.md").unlink(missing_ok=True)      # se vuelve a crear solo si hay avisos
 
     body_size, furniture_keys, furniture_constant, symbol_fonts = analyze_document(doc)
     symbols = {}             # (fuente, glifo) -> {"count", "page", "bbox"} para la leyenda
+    all_callouts = []        # recuadros de aviso con color, en orden de lectura
     running_by_page = {}     # pno -> cabeceras/pies que cambian (seccion, n.º de prompt...)
     furniture_seen = {}
     heading_sizes = set()
@@ -1137,7 +1354,23 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             page_drawings = page.get_drawings()
         except Exception:
             page_drawings = []
-        figs = collect_figures(page, tables_rects, dpi, warnings, pno, page_drawings)
+        # recuadros de aviso cuyo nivel solo lo dice el color del icono
+        callouts = []
+        try:
+            cands = find_callouts(page, page_drawings, page_words, tables_rects)
+            if cands:
+                image_rects = [pymupdf.Rect(i["bbox"]) for i in page.get_image_info()]
+                for c in cands:
+                    c["color"] = callout_color(page, c, image_rects, page_drawings)
+                    if c["color"]:
+                        callouts.append(c)
+        except Exception as e:
+            warnings.append(f"p{pno}: fallo detectando recuadros de aviso ({e})")
+            callouts = []
+        fig_drawings = ([d for d in page_drawings if not any(is_callout_part(d, c) for c in callouts)]
+                        if callouts else page_drawings)
+        figs = collect_figures(page, tables_rects, dpi, warnings, pno, fig_drawings,
+                               skip_zones=[c["zone"] for c in callouts])
         fig_label_zones = [f for f in figs if not f["background"]]
         for f in figs:
             f["labels"] = []
@@ -1233,6 +1466,27 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             blocks.append({"kind": "fig", "rect": f["rect"], "fig": f})
 
         blocks = reading_order(blocks)
+        if callouts:
+            # marca de inicio antes del primer elemento del recuadro y de fin tras el ultimo
+            starts, ends = {}, {}
+            for c in callouts:
+                idx = [i for i, b in enumerate(blocks) if center_in(b["rect"], c["rect"])]
+                if not idx:
+                    continue
+                c["text"] = " ".join(" ".join(blocks[i]["raw"] for i in idx
+                                              if blocks[i]["kind"] in ("text", "head")).split())
+                starts.setdefault(idx[0], []).append(c)
+                ends.setdefault(idx[-1], []).append(c)
+            marked = []
+            for i, b in enumerate(blocks):
+                for c in starts.get(i, []):
+                    c["page"] = pno
+                    c["id"] = f"p{pno:0{pad}d}-a{sum(1 for x in all_callouts if x['page'] == pno) + 1}"
+                    all_callouts.append(c)
+                    marked.append({"kind": "callout", "c": c})
+                marked.append(b)
+                marked += [{"kind": "callout_end", "c": c} for c in reversed(ends.get(i, []))]
+            blocks = marked
 
         # la validacion final se hace contra los ARCHIVOS escritos (ver mas abajo); aqui solo se
         # guardan las palabras del PDF y las de cabecera/pie/numero de pagina (omitidas a proposito)
@@ -1257,9 +1511,23 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                     continue
                 ws = words_of(raw)
                 pairs += list(zip(ws, ws[1:]))
-        validation.append((pno, Counter(words_of(" ".join(pdf_words))), omitted, pairs))
+        cont_pairs = continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, fig_label_zones)
+        validation.append((pno, Counter(words_of(" ".join(pdf_words))), omitted, pairs, cont_pairs))
         pages_data.append((pno, page, blocks, scanned))
         running_by_page[pno] = running
+
+    # leyenda de avisos del propio PDF: recuadro de color que empieza por "Danger", "Warning"...
+    legend = {}              # color -> (palabra tal como la escribe el PDF, pagina)
+    votes = {}
+    for c in all_callouts:
+        m = re.match(r"[^\W\d_]+", c.get("text", ""))
+        if m and m.group().lower() in LEVEL_WORDS:
+            votes.setdefault(c["color"], Counter())[m.group().lower()] += 1
+            legend.setdefault((c["color"], m.group().lower()), (m.group(), c["page"]))
+    legend = {col: legend[(col, v.most_common(1)[0][0])] for col, v in votes.items()}
+    for c in all_callouts:
+        if c["color"] in legend:
+            c["meaning"], c["legend_page"] = legend[c["color"]]
 
     # niveles de titulo: tamanos grandes -> ##, siguiente -> ###, negrita -> ####
     big = sorted((s for s in heading_sizes if s), reverse=True)
@@ -1277,6 +1545,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         ocr.ensure()
     written_words = {}       # pno -> palabras realmente escritas (para la validacion)
     written_flat = {}        # pno -> texto escrito en una linea (para comprobar el orden)
+    list_seq = {}            # pno -> numeros de los elementos de lista, en el orden escrito
     external_tables = {}     # pno -> tablas grandes enlazadas en tables/ (no van dentro de la pagina)
     pool = ThreadPoolExecutor(WORKERS)
     jobs, inflight = [], deque()
@@ -1322,6 +1591,10 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                     it["anchor_after"] = short(blk["raw"])
                 pending = []
                 prev_text = blk["raw"]
+            elif k == "callout":
+                lines += [callout_marker(blk["c"]), ""]
+            elif k == "callout_end":
+                lines += [f"*⚠ fin {blk['c']['id']}*", ""]
             elif k == "table":
                 ntab += 1
                 tid = f"{pid}-t{ntab}"
@@ -1489,6 +1762,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         plain = strip_scaffold(strip_ocr(text + "\n" + "\n".join(external_tables.get(pno, []))))
         written_words[pno] = Counter(words_of(md_plain(plain)))
         written_flat[pno] = " " + " ".join(words_of(md_plain(plain).replace("|", " "))) + " "
+        list_seq[pno] = item_numbers(md_plain(plain))
         full_doc.append(text)
         row["tokens"] = est_tokens(text)
         row["figs"] = sum(1 for x in lines if isinstance(x, dict) and not x["repeated"])
@@ -1499,13 +1773,36 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
     val_lines = []
     pair_total = pair_bad = 0
     pair_lines = []
-    for pno, pdf_c, omitted_c, pairs in validation:
-        flat = written_flat.get(pno, "")
-        bad = [f"{a} {c}" for a, c in pairs if f" {a} {c} " not in flat]
+    cont_total = cont_bad = list_bad = 0
+    cont_lines = []
+    for pno, pdf_c, omitted_c, pairs, cont_pairs in validation:
+        # se cuentan las veces: si el mismo par sale dos veces en el PDF ("left front cabinet"
+        # en dos elementos de una leyenda), una aparicion correcta no debe tapar la otra rota
+        fw = written_flat.get(pno, "").split()
+        have = Counter(zip(fw, fw[1:]))
+        cont_need, line_need = Counter(cont_pairs), Counter(pairs)
+        cont_miss, line_miss = Counter(), Counter()
+        for p in dict.fromkeys(cont_pairs + pairs):        # orden del PDF: salida reproducible
+            falta = max(0, cont_need[p] + line_need[p] - have[p])
+            cont_miss[p] = min(falta, cont_need[p])
+            line_miss[p] = falta - cont_miss[p]
+        bad = [f"{a} {c}" for (a, c), n in line_miss.items() for _ in range(n)]
         pair_total += len(pairs)
         pair_bad += len(bad)
         if bad:
             pair_lines.append(f"- p{pno}: " + ", ".join(f"`{x}`" for x in bad[:10]))
+        bad = [f"{a} {c}" for (a, c), n in cont_miss.items() for _ in range(n)]
+        cont_total += len(cont_pairs)
+        cont_bad += len(bad)
+        if bad:
+            cont_lines.append(f"- p{pno}: " + ", ".join(f"`{x}`" for x in bad[:10]))
+        # lista numerada que baja sin volver a empezar (1, 4, 2...): leyenda mezclada
+        seq = list_seq.get(pno, [])
+        drops = list_drops(seq)
+        if drops:
+            list_bad += drops
+            cont_lines.append(f"- p{pno}: lista numerada fuera de orden: "
+                              + ", ".join(map(str, seq[:24])) + (" …" if len(seq) > 24 else ""))
         miss = pdf_c - (written_words.get(pno, Counter()) + omitted_c)
         t = sum(pdf_c.values())
         m = sum(miss.values())
@@ -1528,6 +1825,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
            f"- Cobertura de palabras: **{coverage:.2f} %** ({total - missing_total}/{total})",
            f"- Palabras duplicadas: **{dup_total}**",
            f"- Orden: pares de palabras contiguas que se separan: **{pair_bad}** de {pair_total}",
+           f"- Texto desordenado: **{cont_bad + list_bad}** · saltos de línea rotos: {cont_bad} de {cont_total}"
+           f" · listas numeradas fuera de orden: {list_bad}",
            f"- Referencias rotas: **{len(broken)}**" + (": " + ", ".join(broken) if broken else ""),
            f"- Figuras: {sum(1 for i in items if i['type'] == 'figure')} · "
            f"Tablas: {sum(1 for i in items if i['type'] == 'table')}", ""]
@@ -1548,6 +1847,13 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 f"- Figuras con texto leído por OCR: {ocr_stats['figures']}",
                 f"- Celdas de tabla completadas por OCR: {ocr_stats['cells']}",
                 "- Todo lo leído por OCR va marcado `⟨ocr⟩` con su confianza: no es texto original del PDF.", ""]
+    if cont_lines:
+        val += ["## Texto desordenado", "",
+                "Cada par es el final de una línea y el principio de la que va justo debajo, en la misma "
+                "columna del PDF; en la salida no van seguidos. «Lista numerada fuera de orden» son los "
+                "números de los elementos tal como quedan escritos. Suele ser una leyenda o lista a dos "
+                "columnas mezclada, o un trozo de párrafo descolocado. Abre la página en el PDF y pon el "
+                "texto en su orden, sin cambiar ninguna palabra.", ""] + cont_lines + [""]
     if pair_lines:
         val += ["## Palabras contiguas que se separan", "",
                 "Iban seguidas en una línea del PDF y en la salida no (suele ser una tabla que reparte una "
@@ -1587,6 +1893,45 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                      f"- {len(sym_items)} glifos de fuentes de símbolos ({', '.join(sorted(symbol_fonts))}) "
                      "marcados `⟦x⟧`: no son letras. Leyenda e imágenes en INDICE.md (sin describir).\n")
 
+    # ------- avisos de seguridad: un icono de ejemplo por color + lista completa en avisos.md
+    callout_colors = {}      # color -> {"count", "page", "image"} en orden de aparicion
+    for c in all_callouts:
+        e = callout_colors.setdefault(c["color"], {"count": 0, "page": c["page"], "image": None})
+        e["count"] += 1
+        if e["image"] is None:
+            try:
+                pix = doc[c["page"] - 1].get_pixmap(clip=c["zone"] & doc[c["page"] - 1].rect, dpi=200, alpha=False)
+                data, ext, *_ = encode_best(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+                e["image"] = f"images/aviso-{c['color']}.{ext}"
+                (out / e["image"]).write_bytes(data)
+            except Exception:
+                e["image"] = ""
+    callout_items = [{"id": c["id"], "page": c["page"], "bbox": rect_tuple(c["rect"]), "color": c["color"],
+                      "meaning": c.get("meaning", ""), "legend_page": c.get("legend_page"),
+                      "text": c.get("text", "")} for c in all_callouts]
+
+    def callout_meaning(color):
+        if color in legend:
+            return f"{legend[color][0]} (leyenda del PDF, p{legend[color][1]})"
+        return f"(sin confirmar; convención habitual: {CALLOUT_CONVENTION.get(color, '—')})"
+
+    if all_callouts:
+        av = [f"# Avisos de seguridad · {pdf_path.name}", "",
+              "Recuadros de aviso cuyo nivel solo se ve por el color del icono. Texto literal del PDF. "
+              "Significado de cada color: tabla «Avisos de seguridad» de [INDICE.md](INDICE.md).", ""]
+        for c in callout_items:
+            sig = f" → {c['meaning']}" if c["meaning"] else ""
+            av.append(f"- **{c['id']}** · p{c['page']} · {c['color']}{sig}: «{md_escape_text(c['text'])}»")
+        (out / "avisos.md").write_text("\n".join(av) + "\n", encoding="utf-8")
+        with open(out / "_validacion.md", "a", encoding="utf-8") as fh:
+            sin = [col for col in callout_colors if col not in legend]
+            fh.write("## Avisos de seguridad\n\n"
+                     f"- {len(all_callouts)} recuadros de aviso con color: "
+                     + ", ".join(f"{col} ×{e['count']}" for col, e in callout_colors.items()) + ".\n"
+                     + (f"- Significado sin confirmar: {', '.join(sin)}. Búscalo en la leyenda del PDF y "
+                        "rellénalo en la tabla «Avisos de seguridad» de INDICE.md.\n" if sin else
+                        "- Significado de todos los colores tomado de la leyenda del propio PDF.\n"))
+
     # ------- refs.md
     refs = [f"# Referencias cruzadas · {pdf_path.name}", "",
             "| id | tipo | pág | posición | sección | texto anterior | archivo |",
@@ -1610,6 +1955,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         "body_font_size": body_size,
         "furniture": sorted(furniture_seen.values()),
         "symbols": sym_items,
+        "callouts": callout_items,
         "headings": headings,
         "items": items,
         "coverage_pct": round(coverage, 2),
@@ -1644,6 +1990,16 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         for s in sym_items:
             im = f"[{Path(s['image']).name}]({s['image']})" if s["image"] else "—"
             idx.append(f"| `{s['mark']}` | (sin describir) | {s['count']} | {s['first_page']} | {im} |")
+        idx.append("")
+    if all_callouts:
+        idx += ["## Avisos de seguridad", "",
+                "Recuadros de aviso cuyo nivel (peligro, advertencia, precaución…) solo se ve por el color "
+                "del icono. En las páginas van entre `*⚠ pNNN-aN · aviso de color …*` y `*⚠ fin pNNN-aN*`. "
+                "Texto de cada uno: [avisos.md](avisos.md).", "",
+                "| color | significado | avisos | 1.ª pág. | ejemplo |", "|---|---|---:|---:|---|"]
+        for col, e in callout_colors.items():
+            im = f"[{Path(e['image']).name}]({e['image']})" if e["image"] else "—"
+            idx.append(f"| {col} | {callout_meaning(col)} | {e['count']} | {e['page']} | {im} |")
         idx.append("")
     if furniture_seen:
         idx += ["**Cabecera/pie repetido (omitido en las páginas):** "

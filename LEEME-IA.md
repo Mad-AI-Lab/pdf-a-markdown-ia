@@ -14,14 +14,16 @@ Document folder structure (file names are in Spanish):
 - images/: figures and diagrams (WebP). Id: p004-f2 = figure 2 on page 4.
 - tables/: each table as .md and .csv. Id: p005-t1 = table 1 on page 5.
 - refs.md: id of each figure or table with its page, position, section and nearby text.
+- avisos.md (only if there are any): every safety notice with its page, level and verbatim text.
 
 Rules:
 1. Use INDICE.md to locate the information and ask me ONLY for the pages you need (for example "upload p012.md and p013.md"). If a searched word appears mostly in ⟨ocr⟩ lines (text read from screenshots or photos), prioritise pages where it appears in normal text, but do not discard the others: sometimes the answer is only in an image.
 2. The text is verbatim from the original document: quote it as is, do not rewrite or complete it.
 3. Anything tagged ⟨ocr N %⟩ or ⟨ocr⟩ was read by OCR and may contain errors; say so when you rely on it. Anything tagged ⟦x⟧ is a graphic symbol (●, ≥, ✓…), not the letter x: translate it with the «Símbolos gráficos» (graphic symbols) table in INDICE.md.
 4. Under each figure there is a line with its id, position and labels (dimensions, terminals, part letters). Ask for the image only if you really need to see it.
-5. Always cite the page and id: "(p2, figure p002-f1)".
-6. If something is not in the document, say so. Never invent it, especially in wiring diagrams, measurements or safety steps.
+5. Text between "*⚠ pNNN-aN · aviso de color …*" and "*⚠ fin pNNN-aN*" is a safety notice whose level is shown only by its icon colour. Its meaning is on that line ("→ Danger") or in the «Avisos de seguridad» (safety notices) table in INDICE.md. Always give the level when you quote it.
+6. Always cite the page and id: "(p2, figure p002-f1)".
+7. If something is not in the document, say so. Never invent it, especially in wiring diagrams, measurements or safety steps.
 ```
 
 ## How to use it with each AI

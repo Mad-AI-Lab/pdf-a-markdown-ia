@@ -62,6 +62,159 @@ KEEP_OBJECTS_MAX = 15000    # paginas con mas objetos no se guardan en memoria (
 MAX_CELL_WORDS = 35        # mas palabras en una celda = recuadro de texto, no tabla
 LAPARAMS = {"line_margin": 0.5, "char_margin": 2.0, "word_margin": 0.1,
             "boxes_flow": 0.5, "all_texts": True}
+JUSTIFY_GAP_RATIO = 1.35    # trozos de una linea justificada: hueco <= 1.35 x hueco entre palabras
+JUSTIFY_GAP_MAX = 1.2       # ... y nunca mas de 1.2 x la altura de la letra (columnas: no se unen)
+JUSTIFY_GAP_LAST = 1.15     # entre dos palabras sueltas: <= 1.15 x el hueco anterior de esa linea
+
+
+def _unir_lineas_justificadas(blocks, words):
+    """pdfminer parte una linea JUSTIFICADA cuando el espacio ensanchado va seguido de una letra
+    estrecha (t, f, i, l, I): "• Do not modify" | "the fuel system." | "Installation, and"
+    acaban en bloques distintos y el orden de lectura los descoloca. Se vuelven a unir los trozos
+    que estan en la misma linea base y separados como el resto de palabras de esa linea. Dos
+    columnas no se unen: su hueco es mucho mayor que el que hay entre sus palabras."""
+    by_line = {}
+    for w in words:
+        by_line.setdefault((w[5], w[6]), []).append(w)
+    info = []                                   # (indice bloque, indice linea, x0, x1, y0, y1, h, hueco max)
+    for bi, b in enumerate(blocks):
+        for li, ln in enumerate(b["lines"]):
+            ws = sorted(by_line.get((b["number"], ln["_lno"]), []), key=lambda w: w[0])
+            if not ws:
+                continue
+            gaps = [q[0] - p[2] for p, q in zip(ws, ws[1:]) if q[0] > p[2]]
+            y0, y1 = ln["bbox"][1], ln["bbox"][3]
+            info.append((bi, li, ws[0][0], ws[-1][2], y0, y1, max(y1 - y0, 0.1), max(gaps, default=0.0),
+                         max(s["size"] for s in ln["spans"])))
+    info.sort(key=lambda t: ((t[4] + t[5]) / 2, t[2]))
+    links = []
+    used = set()
+    for i, a in enumerate(info):
+        if i in used:
+            continue
+        grupo = [a]
+        for j in range(i + 1, len(info)):
+            c = info[j]
+            if (c[4] + c[5]) / 2 - (a[4] + a[5]) / 2 > 0.3 * a[6]:
+                break
+            if (abs(c[4] - a[4]) <= 0.3 * a[6] and abs(c[5] - a[5]) <= 0.3 * a[6]
+                    and abs(c[8] - a[8]) <= 0.6 and j not in used):
+                grupo.append(c)
+                used.add(j)
+        if len(grupo) < 2:
+            continue
+        grupo.sort(key=lambda t: t[2])
+        last = 0.0           # hueco del ultimo enlace de esta linea: en texto justificado son iguales
+        for p, q in zip(grupo, grupo[1:]):
+            gap = q[2] - p[3]
+            refs = [g for g in (p[7], q[7]) if g > 0]
+            if refs:
+                limit = JUSTIFY_GAP_RATIO * min(refs)
+            elif last:
+                limit = JUSTIFY_GAP_LAST * last     # dos palabras sueltas: "lit" | "if"
+            else:
+                limit = JUSTIFY_GAP_RATIO * 0.35 * p[6]
+            if 0 < gap <= limit and gap <= JUSTIFY_GAP_MAX * p[6]:
+                links.append(((p[0], p[1]), (q[0], q[1])))
+                last = gap
+            else:
+                last = 0.0
+    if not links:
+        for b in blocks:
+            for ln in b["lines"]:
+                ln.pop("_lno", None)
+            b["lines"] = _orden_visual(b["lines"])
+        return blocks, words
+
+    parent = {}
+
+    def find(k):
+        parent.setdefault(k, k)
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    def union(a, b):
+        parent[find(a)] = find(b)
+
+    for (ba, la), (bb, lb) in links:
+        union(("b", ba), ("b", bb))             # los bloques de los trozos pasan a ser uno
+        union(("l", ba, la), ("l", bb, lb))     # y los trozos, una sola linea
+    comp = {}
+    for bi in range(len(blocks)):
+        comp.setdefault(find(("b", bi)), []).append(bi)
+    touched = {k[0] for link in links for k in link}    # bloques con algun trozo que unir
+    remap = {}                                  # (bno, lno) viejos -> (bno, lno) nuevos
+    out, done = [], set()
+    for bi, b in enumerate(blocks):
+        members = comp[find(("b", bi))]
+        if len(members) == 1 and bi not in touched:
+            for ln in b["lines"]:
+                remap[(b["number"], ln["_lno"])] = (b["number"], ln["_lno"])
+            out.append(b)
+            continue
+        if bi in done:
+            continue
+        done.update(members)
+        groups = {}
+        for m in members:
+            for li, ln in enumerate(blocks[m]["lines"]):
+                groups.setdefault(find(("l", m, li)), []).append((blocks[m]["number"], ln))
+        number = min(blocks[m]["number"] for m in members)
+        new_lines = []
+        for parts in groups.values():
+            parts.sort(key=lambda t: t[1]["bbox"][0])
+            spans, olds = [], []
+            for _, ln in parts:
+                if spans and not spans[-1]["text"].endswith((" ", "\t")) \
+                        and not ln["spans"][0]["text"].startswith((" ", "\t")):
+                    spans[-1] = dict(spans[-1], text=spans[-1]["text"] + " ")
+                spans += [dict(s) for s in ln["spans"]]
+            for bno, ln in parts:
+                olds.append((bno, ln["_lno"]))
+            bb = [min(ln["bbox"][0] for _, ln in parts), min(ln["bbox"][1] for _, ln in parts),
+                  max(ln["bbox"][2] for _, ln in parts), max(ln["bbox"][3] for _, ln in parts)]
+            new_lines.append({"bbox": tuple(bb), "spans": spans, "dir": parts[0][1]["dir"],
+                              "wmode": parts[0][1]["wmode"], "_olds": olds})
+        new_lines.sort(key=lambda ln: (round(ln["bbox"][1], 1), ln["bbox"][0]))
+        for lno, ln in enumerate(new_lines):
+            for old in ln.pop("_olds"):
+                remap[old] = (number, lno)
+        bbox = (min(blocks[m]["bbox"][0] for m in members), min(blocks[m]["bbox"][1] for m in members),
+                max(blocks[m]["bbox"][2] for m in members), max(blocks[m]["bbox"][3] for m in members))
+        out.append({"type": 0, "number": number, "bbox": bbox, "lines": new_lines})
+    new_words, per_line = [], {}
+    for w in words:
+        k = remap.get((w[5], w[6]), (w[5], w[6]))
+        per_line.setdefault(k, []).append(w)
+    for k, ws in per_line.items():
+        for wno, w in enumerate(sorted(ws, key=lambda w: w[0])):
+            new_words.append((*w[:5], k[0], k[1], wno))
+    for b in out:
+        for ln in b["lines"]:
+            ln.pop("_lno", None)
+        b["lines"] = _orden_visual(b["lines"])
+    return out, new_words
+
+
+def _orden_visual(lines):
+    """Lineas de un bloque en orden de lectura: de arriba abajo y, en la misma fila, de izquierda
+    a derecha. pdfminer ordena por el borde superior y en un indice deja "Front panel ... 26"
+    delante de su numero "5.1.1" (los digitos son un poco mas bajos que las mayusculas)."""
+    if len(lines) < 2:
+        return lines
+    ls = sorted(lines, key=lambda ln: (ln["bbox"][1] + ln["bbox"][3]) / 2)
+    filas, fila, ref = [], [ls[0]], ls[0]
+    for ln in ls[1:]:
+        h = min(ref["bbox"][3] - ref["bbox"][1], ln["bbox"][3] - ln["bbox"][1])
+        if abs((ln["bbox"][1] + ln["bbox"][3]) - (ref["bbox"][1] + ref["bbox"][3])) / 2 <= 0.3 * max(h, 0.1):
+            fila.append(ln)
+        else:
+            filas.append(fila)
+            fila, ref = [ln], ln
+    filas.append(fila)
+    return [ln for f in filas for ln in sorted(f, key=lambda ln: ln["bbox"][0])]
 
 
 # ----------------------------------------------------------------- geometria
@@ -217,6 +370,30 @@ class _TableFinder:
 
 
 # ----------------------------------------------------------------- pagina
+def _fill_rgb(o):
+    """Color de relleno de un dibujo de pdfplumber como RGB 0-1 (igual que "fill" en PyMuPDF).
+    None si no esta relleno o si es un patron/degradado."""
+    if not o.get("fill"):
+        return None
+    c = o.get("non_stroking_color")
+    if c is None:
+        return (0.0, 0.0, 0.0)                       # color por defecto del PDF: negro
+    if isinstance(c, (int, float)):
+        c = (c,)
+    try:
+        c = tuple(float(v) for v in c)
+    except (TypeError, ValueError):
+        return None
+    if len(c) == 1:
+        return (c[0],) * 3
+    if len(c) == 3:
+        return c
+    if len(c) == 4:                                  # CMYK
+        k = 1 - c[3]
+        return ((1 - c[0]) * k, (1 - c[1]) * k, (1 - c[2]) * k)
+    return None
+
+
 def _clean_font(name):
     if isinstance(name, bytes):
         name = name.decode("latin-1", "replace")
@@ -354,9 +531,10 @@ class Page:
                 for s in spans:
                     s["bbox"] = tuple(s["bbox"])
                 if spans:
-                    lines.append({"bbox": box(tl), "spans": spans, "dir": (1, 0), "wmode": 0})
+                    lines.append({"bbox": box(tl), "spans": spans, "dir": (1, 0), "wmode": 0, "_lno": lno})
             if lines:
                 blocks.append({"type": 0, "number": bno, "bbox": box(tb), "lines": lines})
+        blocks, words = _unir_lineas_justificadas(blocks, words)
         self._rotated_lines(rotated, blocks, words, box, dup, len(boxes))
         self._text = (blocks, words)
         # tablas y dibujos usaran los objetos de la pagina: se sacan ya del analisis hecho
@@ -462,12 +640,15 @@ class Page:
             pl = self._heavy()
             out = []
             for o in pl.rects:
-                out.append({"rect": Rect(self._r(o["x0"], o["top"], o["x1"], o["bottom"])), "items": [("re",)]})
+                out.append({"rect": Rect(self._r(o["x0"], o["top"], o["x1"], o["bottom"])), "items": [("re",)],
+                            "fill": _fill_rgb(o)})
             for o in pl.lines:
-                out.append({"rect": Rect(self._r(o["x0"], o["top"], o["x1"], o["bottom"])), "items": [("l",)]})
+                out.append({"rect": Rect(self._r(o["x0"], o["top"], o["x1"], o["bottom"])), "items": [("l",)],
+                            "fill": None})
             for o in pl.curves:
                 n = max(1, len(o.get("pts") or ()) - 1)
-                out.append({"rect": Rect(self._r(o["x0"], o["top"], o["x1"], o["bottom"])), "items": [("c",)] * n})
+                out.append({"rect": Rect(self._r(o["x0"], o["top"], o["x1"], o["bottom"])), "items": [("c",)] * n,
+                            "fill": _fill_rgb(o)})
             self._drawings = out
         return self._drawings
 

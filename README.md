@@ -15,7 +15,8 @@ Convert any PDF (digital, scanned or mixed) into **page-split Markdown**, ready 
 - 📝 **Original text untouched.** Nothing is summarised or rewritten. Text read by OCR is tagged `⟨ocr N %⟩`.
 - 🖼️ **Figures, diagrams and tables saved apart**, as WebP (lossless for diagrams, lossy only for photos) and tables as `.md` + `.csv`, linked to their page and position.
 - 🔍 **OCR with Tesseract** for scanned pages and text inside images.
-- ✅ **Automatic validation:** PDF → output word coverage, broken references, duplicates and OCR confidence.
+- ⚠️ **Safety notices with their level.** Warning boxes whose level is only shown by the icon colour (red, orange, yellow…) are marked in the text, and their meaning is taken from the PDF's own legend ("Danger", "Warning"…). All of them are also listed in `avisos.md`.
+- ✅ **Automatic validation:** PDF → output word coverage, broken references, duplicates, text out of reading order (interleaved columns, numbered lists out of sequence) and OCR confidence.
 - ⚖️ **Permissive licences:** default engine pdfplumber (MIT) + pypdfium2 (Apache/BSD).
 
 > ℹ️ Output file names and command options are in Spanish (`INDICE.md` = index, `paginas.md` = pages, `--idiomas` = languages). The content of your PDF stays in its original language.
@@ -68,8 +69,9 @@ output/<pdf-name>/
 ├── images/          ← figures and diagrams as WebP (id p004-f2)
 ├── tables/          ← tables as .md and .csv (id p005-t1)
 ├── refs.md          ← id → page, position, section, anchor text
+├── avisos.md        ← safety notices with page, level and verbatim text (if any)
 ├── manifest.json    ← full metadata
-└── _validacion.md   ← coverage, OCR and warnings
+└── _validacion.md   ← coverage, reading order, OCR and warnings
 ```
 
 ## Use it with your AI
@@ -92,6 +94,7 @@ Copy the `.claude/skills/pdf-a-markdown-ia/` folder to `~/.claude/skills/` and k
 
 - `scripts/comparar_motores.py <folder>` compares the free engine with PyMuPDF on time, memory and quality. Needs `pymupdf` and `psutil`.
 - `.vscode/tasks.json` has VS Code tasks to convert with one click (`Ctrl+Shift+B`).
+- Tests (standard library only, they build their own small PDFs): `python -m unittest discover -s tests -v`.
 
 ## License
 
