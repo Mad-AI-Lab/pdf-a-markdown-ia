@@ -1,0 +1,94 @@
+"""Genera PDFs minimos para los tests, sin dependencias: texto (Helvetica), rectangulos y
+poligonos rellenos e imagenes RGB. Coordenadas con origen arriba-izquierda, en puntos."""
+from __future__ import annotations
+
+from pathlib import Path
+
+
+def _esc(s: str) -> bytes:
+    b = s.encode("cp1252")                       # WinAnsiEncoding: • = 0x95, ’ = 0x92
+    return b.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+
+
+def _rgb(c):
+    return " ".join(f"{v:.3f}" for v in c).encode()
+
+
+class Pagina:
+    def __init__(self, ancho=595, alto=842):
+        self.ancho, self.alto = ancho, alto
+        self.ops: list[bytes] = []
+        self.imagenes: list[tuple[int, int, bytes]] = []
+
+    def texto(self, x, base, s, size=10, negrita=False, tw=0.0, color=(0, 0, 0)):
+        """`base` = linea base medida desde arriba. `tw` = espacio extra entre palabras
+        (operador Tw), como el texto justificado."""
+        f = b"/F2" if negrita else b"/F1"
+        self.ops.append(b"BT " + _rgb(color) + b" rg " + f + b" %g Tf %g Tw 1 0 0 1 %g %g Tm ("
+                        % (size, tw, x, self.alto - base) + _esc(s) + b") Tj ET")
+
+    def rect(self, x, y, w, h, color):
+        self.ops.append(_rgb(color) + b" rg %g %g %g %g re f" % (x, self.alto - y - h, w, h))
+
+    def poligono(self, puntos, color):
+        p = [(x, self.alto - y) for x, y in puntos]
+        path = b"%g %g m " % p[0] + b" ".join(b"%g %g l" % q for q in p[1:]) + b" h f"
+        self.ops.append(_rgb(color) + b" rg " + path)
+
+    def imagen(self, x, y, w, h, ancho_px, alto_px, pixeles_rgb: bytes):
+        self.imagenes.append((ancho_px, alto_px, pixeles_rgb))
+        n = len(self.imagenes)
+        self.ops.append(b"q %g 0 0 %g %g %g cm /Im%d Do Q" % (w, h, x, self.alto - y - h, n))
+
+
+def triangulo_px(lado, color, fondo=(255, 255, 255)):
+    """Imagen RGB cuadrada con un triangulo relleno (icono de aviso)."""
+    out = bytearray()
+    for j in range(lado):
+        for i in range(lado):
+            dentro = abs(i - lado / 2) <= j / 2
+            out += bytes(color if dentro else fondo)
+    return bytes(out)
+
+
+def guardar(paginas: list[Pagina], ruta: Path) -> Path:
+    objs: list[bytes] = []
+
+    def nuevo(contenido: bytes) -> int:
+        objs.append(contenido)
+        return len(objs)
+
+    f1 = nuevo(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    f2 = nuevo(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    raiz = nuevo(b"")            # catalogo y arbol de paginas: se rellenan al final
+    arbol = nuevo(b"")
+    kids = []
+    for pg in paginas:
+        xobj = b""
+        for k, (w, h, px) in enumerate(pg.imagenes, start=1):
+            io = nuevo(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB "
+                       b"/BitsPerComponent 8 /Length %d >>\nstream\n" % (w, h, len(px)) + px + b"\nendstream")
+            xobj += b"/Im%d %d 0 R " % (k, io)
+        flujo = b"\n".join(pg.ops)
+        c = nuevo(b"<< /Length %d >>\nstream\n" % len(flujo) + flujo + b"\nendstream")
+        recursos = b"<< /Font << /F1 %d 0 R /F2 %d 0 R >>" % (f1, f2)
+        if xobj:
+            recursos += b" /XObject << " + xobj + b">>"
+        recursos += b" >>"
+        kids.append(nuevo(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %g %g] /Resources " % (
+            arbol, pg.ancho, pg.alto) + recursos + b" /Contents %d 0 R >>" % c))
+    objs[raiz - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % arbol
+    objs[arbol - 1] = (b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % k for k in kids)
+                       + b"] /Count %d >>" % len(kids))
+    data = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, start=1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(data)
+    data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    data += b"".join(b"%010d 00000 n \n" % off for off in offsets)
+    data += b"trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, raiz, xref)
+    ruta = Path(ruta)
+    ruta.write_bytes(bytes(data))
+    return ruta

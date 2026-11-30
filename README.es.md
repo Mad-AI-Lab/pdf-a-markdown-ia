@@ -15,7 +15,8 @@ Convierte cualquier PDF (digital, escaneado o mixto) en **Markdown troceado por 
 - 📝 **Texto original intacto.** No se resume ni se reescribe. Lo leído por OCR va marcado `⟨ocr N %⟩`.
 - 🖼️ **Figuras, planos y tablas aparte**, en WebP (sin pérdida para planos, con pérdida solo para fotos) y tablas en `.md` + `.csv`, enlazadas a su página y posición.
 - 🔍 **OCR con Tesseract** para páginas escaneadas y texto dentro de imágenes.
-- ✅ **Validación automática:** cobertura de palabras PDF → salida, referencias rotas, duplicados y confianza del OCR.
+- ⚠️ **Avisos de seguridad con su nivel.** Los recuadros de aviso cuyo nivel solo se ve por el color del icono (rojo, naranja, amarillo…) quedan marcados en el texto, con el significado sacado de la leyenda del propio PDF ("Peligro", "Advertencia"…). Además salen todos en `avisos.md`.
+- ✅ **Validación automática:** cobertura de palabras PDF → salida, referencias rotas, duplicados, texto fuera de orden (columnas mezcladas, listas numeradas desordenadas) y confianza del OCR.
 - ⚖️ **Licencias permisivas:** motor por defecto pdfplumber (MIT) + pypdfium2 (Apache/BSD).
 
 ## Instalación
@@ -66,8 +67,9 @@ output/<nombre-del-pdf>/
 ├── images/          ← figuras y planos en WebP (id p004-f2)
 ├── tables/          ← tablas en .md y .csv (id p005-t1)
 ├── refs.md          ← id → página, posición, sección, texto ancla
+├── avisos.md        ← avisos de seguridad con página, nivel y texto literal (si los hay)
 ├── manifest.json    ← metadatos completos
-└── _validacion.md   ← cobertura, OCR y avisos
+└── _validacion.md   ← cobertura, orden de lectura, OCR y avisos
 ```
 
 ## Usarlo con tu IA
@@ -90,6 +92,7 @@ Copia la carpeta `.claude/skills/pdf-a-markdown-ia/` a `~/.claude/skills/` y dej
 
 - `scripts/comparar_motores.py <carpeta>` compara el motor libre con PyMuPDF en tiempo, memoria y calidad. Necesita `pymupdf` y `psutil`.
 - `.vscode/tasks.json` contiene tareas de VS Code para convertir con un clic (`Ctrl+Shift+B`).
+- Tests (solo biblioteca estándar, crean sus propios PDF pequeños): `python -m unittest discover -s tests -v`.
 
 ## Licencia
 

@@ -68,11 +68,13 @@ If it fails:
 2. **Coverage must be 100 % with 0 broken references.** Coverage is measured against what is actually written in `pages/` and `tables/`. Headers, footers and page numbers are left out on purpose and do not count, so **any word listed under «Palabras no localizadas» (words not found) is really missing**. For each listed page, open it in the PDF and copy what is missing verbatim into its place in `pages/pNNN.md` (or `tables/…md` if it is a cell). Change nothing else. Then tell the user which pages and what was missing.
 3. **Duplicated words: must be 0.** If there are any, open the page: it is usually text that appears both as a paragraph and inside a table. Keep each text once, where it sits in the PDF.
    **Adjacent words split apart:** compare the table with the PDF. If the script split something that belongs together (a value and its unit, a code and its meaning), join it in the right cell. If it is a real table column, leave it. Critical in wiring diagrams and technical tables.
-4. **Graphic symbols (if `INDICE.md` has a «Símbolos gráficos» section).** `⟦x⟧` is a glyph from a pictogram font, not the letter x. Open each `images/glifo-*` image and replace «(sin describir)» (not described) in the INDICE table with what you see: the equivalent character and its name (`≥ greater than or equal`, `● filled dot`). Put the same in `"meaning"` under `symbols` in `manifest.json`. Do not touch the page text. If it cannot be made out, write «(no se distingue)» (cannot be made out).
-5. **OCR section:** below 80 % confidence, warn that the page has unreliable readings and show the «lecturas dudosas» (doubtful readings).
-6. **«tabla con texto en trazos vectoriales» warnings** (table with text drawn as vector strokes): cells filled by OCR are tagged `⟨ocr⟩`. If cells remain empty or doubtful, offer to review them by reading the table image and tag corrections `⟨img⟩value`.
-7. **«OCR no disponible»** (OCR not available): explain which pages stayed as images only and give the install command.
-8. Spot-check: open a diagram figure and check the crop includes the whole diagram and its dimensions.
+   **«Texto desordenado» (text out of order): must be 0.** Each listed pair is the end of a line and the start of the line right below it in the same PDF column, which are no longer together in the output; «lista numerada fuera de orden» (numbered list out of order) shows the item numbers as written (e.g. `1, 4, 2, 5, 3`: a two-column legend that got interleaved). Open the page in the PDF and move the lines back into the PDF's order. Only reorder: never change, add or remove a word. Tell the user which pages you fixed.
+4. **Safety notices (if `INDICE.md` has an «Avisos de seguridad» section).** These are boxes whose level (danger, warning, caution…) is shown only by the colour of their icon. In the pages they sit between `*⚠ pNNN-aN · aviso de color <colour> …*` and `*⚠ fin pNNN-aN*`. If the PDF has its own legend (a box starting with "Danger", "Warning"…), the script already uses it and says so: «leyenda del PDF, pN». If a colour says «sin confirmar» (unconfirmed), look for the legend in the PDF (usually near the start: "symbols used in this manual") and the example icon `images/aviso-<colour>.*`, then write the meaning in the INDICE table, in each `"meaning"` under `callouts` in `manifest.json` and in `avisos.md`. If the PDF has no legend, leave the conventional meaning marked as such.
+5. **Graphic symbols (if `INDICE.md` has a «Símbolos gráficos» section).** `⟦x⟧` is a glyph from a pictogram font, not the letter x. Open each `images/glifo-*` image and replace «(sin describir)» (not described) in the INDICE table with what you see: the equivalent character and its name (`≥ greater than or equal`, `● filled dot`). Put the same in `"meaning"` under `symbols` in `manifest.json`. Do not touch the page text. If it cannot be made out, write «(no se distingue)» (cannot be made out).
+6. **OCR section:** below 80 % confidence, warn that the page has unreliable readings and show the «lecturas dudosas» (doubtful readings).
+7. **«tabla con texto en trazos vectoriales» warnings** (table with text drawn as vector strokes): cells filled by OCR are tagged `⟨ocr⟩`. If cells remain empty or doubtful, offer to review them by reading the table image and tag corrections `⟨img⟩value`.
+8. **«OCR no disponible»** (OCR not available): explain which pages stayed as images only and give the install command.
+9. Spot-check: open a diagram figure and check the crop includes the whole diagram and its dimensions.
 
 ---
 
@@ -93,6 +95,7 @@ If they accept, for each figure (`manifest.json` → `items` of type `figure` wi
 - Output path, number of pages, figures and tables, and total image size.
 - Estimated total tokens and the heaviest page.
 - Coverage, OCR summary (pages, average confidence) and warnings.
+- Safety notices found, by colour and meaning, and any text-order fixes you made.
 - How to use it with each AI: see `LEEME-IA.md`.
 
 Offer: describe figures, higher resolution, another OCR language or convert another PDF.
@@ -111,5 +114,6 @@ Offer: describe figures, higher resolution, another OCR language or convert anot
 6. Cite the page and id: *"Connection diagram (p2, figure p002-f1)"*. If the page starts with *Cabecera/pie: …* (header/footer), that line tells which section it belongs to.
 7. If the answer relies on `⟨ocr⟩` text, say so and give the confidence.
 8. `⟦x⟧` is a graphic symbol, not a letter: translate it with the «Símbolos gráficos» table in INDICE.md (`cos ϕ ⟦u⟧ 0,8` → `cos ϕ ≥ 0,8`).
-9. Avoid `manifest.json` and `documento-completo.md`: they are the most expensive.
-10. If something is not in the document, say so. Never invent, especially in wiring diagrams, measurements or safety warnings.
+9. Text between `*⚠ pNNN-aN · aviso de color …*` and `*⚠ fin pNNN-aN*` is a safety notice. When you quote it, always give its level (the «Avisos de seguridad» table in INDICE.md, or the `→ Danger` already on the marker). For "all the safety warnings", read `avisos.md` instead of every page.
+10. Avoid `manifest.json` and `documento-completo.md`: they are the most expensive.
+11. If something is not in the document, say so. Never invent, especially in wiring diagrams, measurements or safety warnings.
