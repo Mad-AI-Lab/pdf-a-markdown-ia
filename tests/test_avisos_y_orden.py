@@ -234,12 +234,73 @@ class ValidacionDeOrden(Base):
                (300.7, 592, "12. Water pump (left rear"), (323, 605, "upper compartment)"),
                (300.7, 625, "13. Water pump (left front"), (323, 639, "cabinet)"),
                (300.7, 660, "14. Water pump (right rear"), (323, 672, "lower compartment)")]
-        for x, y, t in izq + dch:
+        # el propio PDF escribe las lineas por filas (izquierda y derecha mezcladas): ni el corte
+        # por columnas ni el orden del PDF lo arreglan, y el validador lo tiene que avisar
+        for x, y, t in sorted(izq + dch, key=lambda e: (e[1], e[0])):
             pg.texto(x, y, t)
         r = self.convertir([pg])
         self.assertRegex(r.validacion, r"Texto desordenado: \*\*[1-9]\d*\*\*")
         self.assertIn("## Texto desordenado", r.validacion)
         self.assertIn("`front cabinet)`", r.validacion)
+
+
+LEYENDA_IZQ = [(80.6, 550, "1. Main power supply - display"), (80.6, 570, "2. Spare (not fitted)"),
+               (80.6, 592, "3. Lighting unit (not fitted)"), (80.6, 612, "4. USB sockets"),
+               (80.6, 634, "5. USB sockets"), (80.6, 654, "6. Drain pump (left rear"),
+               (96.2, 667, "upper compartment)"), (80.6, 689, "7. Drain pump (left"),
+               (96.2, 702, "front cabinet)")]
+LEYENDA_DCH = [(300.7, 550, "10. Radio"), (300.7, 570, "11. Tracker"),
+               (300.7, 592, "12. Water pump (left rear"), (323, 605, "upper compartment)"),
+               (300.7, 625, "13. Water pump (left front"), (323, 639, "cabinet)"),
+               (300.7, 660, "14. Water pump (right rear"), (323, 672, "lower compartment)")]
+
+
+class OrdenDelPdf(Base):
+    """v1.2: si el corte por columnas mezcla el texto y el PDF lo escribe en orden (manuales en
+    varios idiomas a columnas), se usa el orden del PDF. Si no mejora, se deja el de siempre."""
+
+    def test_columnas_mezcladas_por_el_corte_salen_en_el_orden_del_pdf(self):
+        pg = ps.Pagina(624, 870)
+        pg.texto(80, 480, "Each item below is connected to the main panel. If one of them fails, check")
+        pg.texto(80, 492, "the corresponding protection first.")
+        for x, y, t in LEYENDA_IZQ + LEYENDA_DCH:      # el PDF escribe una columna y luego la otra
+            pg.texto(x, y, t)
+        r = self.convertir([pg])
+        self.assertRegex(r.validacion, r"Texto desordenado: \*\*0\*\*")
+        self.assertValidacionLimpia(r)
+        p = r.pagina(1).replace("\\.", ".")             # Markdown escapa "1." como "1\."
+        orden = [p.index(t) for t in ("1. Main power", "6. Drain pump (left rear", "7. Drain pump (left\nfront",
+                                      "10. Radio", "13. Water pump", "14. Water pump")]
+        self.assertEqual(orden, sorted(orden))
+        self.assertRegex(r.validacion, r"Orden de lectura tomado del PDF.*p1\b")
+
+    def test_tambien_en_paginas_giradas(self):
+        # manual apaisado guardado en vertical con /Rotate 90 (como el de los molinetes)
+        pg = ps.Pagina(870, 624, giro=90)
+        for x, y, t in LEYENDA_IZQ + LEYENDA_DCH:
+            pg.texto(x, y - 300, t)
+        r = self.convertir([pg])
+        self.assertRegex(r.validacion, r"Texto desordenado: \*\*0\*\*")
+        self.assertValidacionLimpia(r)
+        p = r.pagina(1).replace("\\.", ".")
+        orden = [p.index(t) for t in ("1. Main power", "7. Drain pump (left\nfront", "10. Radio", "14. Water pump")]
+        self.assertEqual(orden, sorted(orden))
+
+    def test_pagina_bien_ordenada_no_cambia_aunque_el_pdf_escriba_al_reves(self):
+        pg = ps.Pagina()
+        lineas = [(200, "First paragraph of an invented manual, written to test the order"),
+                  (212, "of reading when the file stores its lines backwards."),
+                  (240, "Second paragraph that must come after the first one in the"),
+                  (252, "output because it is lower on the page."),
+                  (280, "Third paragraph closes the page.")]
+        for y, t in reversed(lineas):                  # el PDF las escribe de abajo arriba
+            pg.texto(72, y, t)
+        r = self.convertir([pg])
+        p = r.pagina(1)
+        orden = [p.index(t) for t in ("First paragraph", "Second paragraph", "Third paragraph")]
+        self.assertEqual(orden, sorted(orden))
+        self.assertRegex(r.validacion, r"Texto desordenado: \*\*0\*\*")
+        self.assertNotIn("Orden de lectura tomado del PDF", r.validacion)
 
 
 # ----------------------------------------------------------------------------------------------

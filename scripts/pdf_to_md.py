@@ -1274,6 +1274,74 @@ def list_drops(seq):
     return drops
 
 
+def order_score(blocks, cont_pairs):
+    """Desorden de un orden de bloques, medido como en la validacion: lineas que deberian seguir
+    juntas y no lo hacen + listas numeradas que bajan (1, 10, 2, 11...)."""
+    flat, nums = [], []
+    for b in blocks:
+        if b["kind"] in ("text", "head"):
+            flat += words_of(b["raw"])
+            nums += item_numbers(md_plain("\n".join(b["md"])))
+        else:
+            flat.append("\0")            # tabla o figura en medio: corta la continuidad
+    have = Counter(zip(flat, flat[1:]))
+    return sum(max(0, n - have[p]) for p, n in Counter(cont_pairs).items()) + list_drops(nums)
+
+
+def stream_positions(pdfium_doc, index):
+    """Centros de las letras en el orden en que el PDF las escribe (flujo de contenido), en
+    coordenadas de la pagina tal como se ve (girada, origen arriba-izquierda de la CropBox).
+    None si no se puede."""
+    try:
+        import ctypes
+        import pypdfium2.raw as pdfium_raw
+        pg = pdfium_doc[index]
+        w, h = pg.get_size()
+        k = 100              # FPDF_PageToDevice da enteros: se trabaja en centesimas de punto
+
+        def dev(px, py):
+            dx, dy = ctypes.c_int(), ctypes.c_int()
+            pdfium_raw.FPDF_PageToDevice(pg.raw, 0, 0, round(w * k), round(h * k), 0, px, py,
+                                         ctypes.byref(dx), ctypes.byref(dy))
+            return dx.value / k, dy.value / k
+        # la transformacion (giro /Rotate + CropBox) es afin: basta con tres puntos
+        o, ex, ey = dev(0, 0), dev(1000, 0), dev(0, 1000)
+        a, b = (ex[0] - o[0]) / 1000, (ex[1] - o[1]) / 1000
+        c, e = (ey[0] - o[0]) / 1000, (ey[1] - o[1]) / 1000
+        tp = pg.get_textpage()
+        pts = []
+        for i in range(tp.count_chars()):
+            left, bottom, right, top = tp.get_charbox(i)
+            if right > left and top > bottom:
+                cx, cy = (left + right) / 2, (bottom + top) / 2
+                pts.append((o[0] + a * cx + c * cy, o[1] + b * cx + e * cy))
+        return pts
+    except Exception:
+        return None
+
+
+def stream_order(blocks, pts):
+    """Los mismos bloques en el orden del PDF: cada uno en la posicion de su primera letra.
+    Figuras y bloques sin letras siguen al bloque que tenian delante."""
+    keys = [None] * len(blocks)
+    pend = [i for i, b in enumerate(blocks) if b["kind"] in ("text", "head", "table")]
+    for n, (cx, cy) in enumerate(pts):
+        hit = [i for i in pend if blocks[i]["rect"].x0 - 1 <= cx <= blocks[i]["rect"].x1 + 1
+               and blocks[i]["rect"].y0 - 1 <= cy <= blocks[i]["rect"].y1 + 1]
+        if hit:
+            for i in hit:
+                keys[i] = n
+            pend = [i for i in pend if keys[i] is None]
+            if not pend:
+                break
+    last = -1
+    for i, k in enumerate(keys):
+        if k is None:
+            keys[i] = last
+        last = keys[i]
+    return [blocks[i] for i in sorted(range(len(blocks)), key=lambda i: (keys[i], i))]
+
+
 def table_markdown(rows):
     if not rows:
         return ""
@@ -1316,6 +1384,12 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
     validation = []
     npages = len(doc)
     pad = max(3, len(str(npages)))
+    stream_pages = []        # paginas ordenadas segun el orden en que el PDF escribe el texto
+    try:                     # PDFium da ese orden con la posicion de cada letra
+        import pypdfium2
+        pdfium_doc = pypdfium2.PdfDocument(str(pdf_path))
+    except Exception:
+        pdfium_doc = None
 
     # ------- primera pasada: recoge bloques por pagina
     for pno, page in enumerate(doc, start=1):
@@ -1466,6 +1540,17 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             blocks.append({"kind": "fig", "rect": f["rect"], "fig": f})
 
         blocks = reading_order(blocks)
+        cont_pairs = continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, fig_label_zones)
+        # el corte por columnas mezcla a veces columnas de bloques cortos (avisos en varios idiomas):
+        # si el orden en que el PDF escribe el texto deja menos desorden, se usa ese
+        if pdfium_doc is not None and len(blocks) > 1:
+            score = order_score(blocks, cont_pairs)
+            pts = stream_positions(pdfium_doc, pno - 1) if score else None
+            if pts:
+                alt = stream_order(blocks, pts)
+                if order_score(alt, cont_pairs) < score:
+                    blocks = alt
+                    stream_pages.append(pno)
         if callouts:
             # marca de inicio antes del primer elemento del recuadro y de fin tras el ultimo
             starts, ends = {}, {}
@@ -1511,10 +1596,11 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                     continue
                 ws = words_of(raw)
                 pairs += list(zip(ws, ws[1:]))
-        cont_pairs = continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, fig_label_zones)
         validation.append((pno, Counter(words_of(" ".join(pdf_words))), omitted, pairs, cont_pairs))
         pages_data.append((pno, page, blocks, scanned))
         running_by_page[pno] = running
+    if pdfium_doc is not None:
+        pdfium_doc.close()
 
     # leyenda de avisos del propio PDF: recuadro de color que empieza por "Danger", "Warning"...
     legend = {}              # color -> (palabra tal como la escribe el PDF, pagina)
@@ -1827,6 +1913,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
            f"- Orden: pares de palabras contiguas que se separan: **{pair_bad}** de {pair_total}",
            f"- Texto desordenado: **{cont_bad + list_bad}** · saltos de línea rotos: {cont_bad} de {cont_total}"
            f" · listas numeradas fuera de orden: {list_bad}",
+           *([f"- Orden de lectura tomado del PDF (el corte por columnas mezclaba el texto): "
+              + ", ".join(f"p{p}" for p in stream_pages)] if stream_pages else []),
            f"- Referencias rotas: **{len(broken)}**" + (": " + ", ".join(broken) if broken else ""),
            f"- Figuras: {sum(1 for i in items if i['type'] == 'figure')} · "
            f"Tablas: {sum(1 for i in items if i['type'] == 'table')}", ""]

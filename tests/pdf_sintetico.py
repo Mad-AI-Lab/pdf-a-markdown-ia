@@ -15,17 +15,20 @@ def _rgb(c):
 
 
 class Pagina:
-    def __init__(self, ancho=595, alto=842):
-        self.ancho, self.alto = ancho, alto
+    def __init__(self, ancho=595, alto=842, giro=0):
+        """`ancho` y `alto` son los de la pagina tal como se ve. `giro=90`: la pagina se guarda en
+        vertical con /Rotate 90 y el texto girado, como muchos manuales apaisados."""
+        self.ancho, self.alto, self.giro = ancho, alto, giro
         self.ops: list[bytes] = []
         self.imagenes: list[tuple[int, int, bytes]] = []
 
     def texto(self, x, base, s, size=10, negrita=False, tw=0.0, color=(0, 0, 0)):
         """`base` = linea base medida desde arriba. `tw` = espacio extra entre palabras
-        (operador Tw), como el texto justificado."""
+        (operador Tw), como el texto justificado. Solo `texto` admite paginas giradas."""
         f = b"/F2" if negrita else b"/F1"
-        self.ops.append(b"BT " + _rgb(color) + b" rg " + f + b" %g Tf %g Tw 1 0 0 1 %g %g Tm ("
-                        % (size, tw, x, self.alto - base) + _esc(s) + b") Tj ET")
+        tm = b"0 1 -1 0 %g %g" % (base, x) if self.giro == 90 else b"1 0 0 1 %g %g" % (x, self.alto - base)
+        self.ops.append(b"BT " + _rgb(color) + b" rg " + f + b" %g Tf %g Tw " % (size, tw) + tm
+                        + b" Tm (" + _esc(s) + b") Tj ET")
 
     def rect(self, x, y, w, h, color):
         self.ops.append(_rgb(color) + b" rg %g %g %g %g re f" % (x, self.alto - y - h, w, h))
@@ -75,8 +78,10 @@ def guardar(paginas: list[Pagina], ruta: Path) -> Path:
         if xobj:
             recursos += b" /XObject << " + xobj + b">>"
         recursos += b" >>"
-        kids.append(nuevo(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %g %g] /Resources " % (
-            arbol, pg.ancho, pg.alto) + recursos + b" /Contents %d 0 R >>" % c))
+        caja = (pg.alto, pg.ancho) if pg.giro == 90 else (pg.ancho, pg.alto)
+        giro = b" /Rotate 90" if pg.giro == 90 else b""
+        kids.append(nuevo(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %g %g]" % ((arbol,) + caja)
+                          + giro + b" /Resources " + recursos + b" /Contents %d 0 R >>" % c))
     objs[raiz - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % arbol
     objs[arbol - 1] = (b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % k for k in kids)
                        + b"] /Count %d >>" % len(kids))
