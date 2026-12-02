@@ -38,6 +38,16 @@ class Pagina:
         path = b"%g %g m " % p[0] + b" ".join(b"%g %g l" % q for q in p[1:]) + b" h f"
         self.ops.append(_rgb(color) + b" rg " + path)
 
+    def trazos(self, n, largo=1.0, paso_x=2.9, paso_y=8.0, margen=10):
+        """`n` trazos rectos cortos en rejilla, como las lineas de un plano dibujado con CAD."""
+        cols = max(1, int((self.ancho - 2 * margen) // paso_x))
+        partes = [b"0 0 0 RG 0.2 w"]
+        for k in range(n):
+            x = margen + (k % cols) * paso_x
+            y = self.alto - (margen + (k // cols) * paso_y)
+            partes.append(b"%g %g m %g %g l S" % (x, y, x + largo, y))
+        self.ops.append(b"\n".join(partes))
+
     def imagen(self, x, y, w, h, ancho_px, alto_px, pixeles_rgb: bytes):
         self.imagenes.append((ancho_px, alto_px, pixeles_rgb))
         n = len(self.imagenes)
