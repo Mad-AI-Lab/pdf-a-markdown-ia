@@ -57,8 +57,11 @@ LIGADURAS = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi",
                            "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"})
 
 NAME = "libre (pdfplumber + pypdfium2)"
-KEEP_OBJECTS_BUDGET = 300000  # tope total en memoria (~300 MB)
-KEEP_OBJECTS_MAX = 15000    # paginas con mas objetos no se guardan en memoria (planos enormes)
+# Objetos de pdfminer que se guardan entre el repaso del documento y la conversion, para no
+# analizar dos veces la misma pagina (pdfminer es la parte lenta). Medido: ~1,4 KB por objeto.
+# Lo que no cabe se vuelve a leer: mas lento, el resultado es el mismo.
+KEEP_OBJECTS_BUDGET = 600000  # tope total en memoria (~850 MB)
+KEEP_OBJECTS_MAX = 40000    # paginas con mas objetos no se guardan en memoria (planos enormes)
 MAX_CELL_WORDS = 35        # mas palabras en una celda = recuadro de texto, no tabla
 LAPARAMS = {"line_margin": 0.5, "char_margin": 2.0, "word_margin": 0.1,
             "boxes_flow": 0.5, "all_texts": True}
