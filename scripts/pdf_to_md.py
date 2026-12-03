@@ -158,7 +158,8 @@ COL_GAP = 6                  # pt: hueco minimo entre columnas de texto
 COL_MIN_CHARS = 150          # caracteres minimos para considerar columna de texto
 MIN_VECTOR_THIN = 6          # pt: lado corto minimo (tornillos y muelles finos si cuentan)
 BACKGROUND_RATIO = 0.85      # figura que cubre >85 % de la pagina = fondo
-TEXT_HEAVY_CHARS = 250       # un "dibujo" con tanto texto es un recuadro, no figura
+TEXT_HEAVY_CHARS = 250       # un "dibujo" con tanto texto es un recuadro, no figura...
+MIN_DRAWING_ITEMS = 50       # ...salvo que tenga al menos tantos trazos: plano o paso con texto
 VECTOR_TEXT_ITEMS = 400      # trazos dentro de una tabla a partir de los cuales hay texto dibujado
 REPEAT_MIN_PAGES = 4        # imagen identica en >= N paginas (o 5 %) = decorativa
 TOC_MAX_REPEAT = 3           # titulos que se repiten mas (DANGER, NOTE...) no van al indice
@@ -229,6 +230,12 @@ def overlap_ratio(inner, outer):
 
 def center_in(r, outer):
     return outer.contains(pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
+
+
+def drawing_items_in(drawings, rect):
+    """Trazos con el centro dentro de `rect`. Cuenta tambien las lineas horizontales y
+    verticales, cuyo rectangulo no tiene area (overlap_ratio las da como 0)."""
+    return sum(len(d["items"]) for d in drawings if center_in(pymupdf.Rect(d["rect"]), rect))
 
 
 def norm_furniture(s):
@@ -601,14 +608,20 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
         rasters_alone = [f for f in figs if not any(f["rect"].intersects(m) for m in merged)]
         figs = rasters_alone + [{"rect": m, "xrefs": [], "kind": "vector"} for m in merged]
 
-    # descarta "figuras" que en realidad son recuadros de texto
+    # descarta "figuras" que en realidad son recuadros de texto (un marco, un subrayado o un
+    # icono alrededor de un parrafo). Si dentro hay un dibujo de verdad (un plano con muchas
+    # etiquetas, un paso de montaje con un parrafo en su marco) se guarda la imagen, y su texto
+    # sigue siendo texto de la pagina: no pasa a etiquetas ni a OCR (text_heavy).
     words = page.get_text("words")
     kept = []
     for f in figs:
+        f["text_heavy"] = False
         if f["kind"] == "vector":
             chars = sum(len(w[4]) for w in words if center_in(pymupdf.Rect(w[:4]), f["rect"]))
             if chars > TEXT_HEAVY_CHARS:
-                continue
+                if drawing_items_in(drawings or [], f["rect"]) < MIN_DRAWING_ITEMS:
+                    continue
+                f["text_heavy"] = True
         kept.append(f)
 
     kept.sort(key=lambda f: (round(f["rect"].y0), f["rect"].x0))
@@ -1445,7 +1458,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                         if callouts else page_drawings)
         figs = collect_figures(page, tables_rects, dpi, warnings, pno, fig_drawings,
                                skip_zones=[c["zone"] for c in callouts])
-        fig_label_zones = [f for f in figs if not f["background"]]
+        # un fondo de pagina o un dibujo con mucho texto no se quedan el texto como etiquetas
+        fig_label_zones = [f for f in figs if not f["background"] and not f["text_heavy"]]
         for f in figs:
             f["labels"] = []
 
@@ -1536,8 +1550,13 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             vtext = vector_items_inside(page_drawings, trect) > VECTOR_TEXT_ITEMS
             blocks.append({"kind": "table", "rect": trect, "rows": rows, "vector_text": vtext,
                            "cells": t["cells"]})
+        # un dibujo con mucho texto (plano, paso de montaje) no entra en el orden de lectura: es
+        # tan grande que impediria separar las columnas de su texto. Se coloca despues, delante
+        # del primer texto que cubre, y el texto sale en el mismo orden que sin el dibujo.
+        overlays = sorted((f for f in figs if f["text_heavy"]), key=lambda f: (f["rect"].y0, f["rect"].x0))
         for f in figs:
-            blocks.append({"kind": "fig", "rect": f["rect"], "fig": f})
+            if not f["text_heavy"]:
+                blocks.append({"kind": "fig", "rect": f["rect"], "fig": f})
 
         blocks = reading_order(blocks)
         cont_pairs = continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, fig_label_zones)
@@ -1551,6 +1570,11 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 if order_score(alt, cont_pairs) < score:
                     blocks = alt
                     stream_pages.append(pno)
+        for f in overlays:
+            at = next((i for i, b in enumerate(blocks) if center_in(b["rect"], f["rect"])), None)
+            if at is None:
+                at = next((i for i, b in enumerate(blocks) if b["rect"].y0 >= f["rect"].y0), len(blocks))
+            blocks.insert(at, {"kind": "fig", "rect": f["rect"], "fig": f})
         if callouts:
             # marca de inicio antes del primer elemento del recuadro y de fin tras el ultimo
             starts, ends = {}, {}
@@ -1768,6 +1792,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 img, orig, oext, origin = figure_image(doc, page, f, dpi)
                 # OCR de la imagen: texto dentro de fotos/planos raster o dibujos sin texto nativo
                 want = (ocr.ready and not scanned and min(img.size) >= OCR_FIG_MIN_PX and not f["background"]
+                        and not f["text_heavy"]       # su texto ya es texto nativo de la pagina
                         and (f["kind"] == "raster" or ocr.mode == "todo" or not labels))
                 native = {w.lower() for x in labels for w in x.split()}
                 it = {"id": fid, "type": "figure", "page": pno, "bbox": rect_tuple(f["rect"]),
