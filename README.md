@@ -15,7 +15,7 @@ Convert any PDF (digital, scanned or mixed) into **page-split Markdown**, ready 
 - 📝 **Original text untouched.** Nothing is summarised or rewritten. Text read by OCR is tagged `⟨ocr N %⟩`.
 - 🖼️ **Figures, diagrams and tables saved apart**, as WebP (lossless for diagrams, lossy only for photos) and tables as `.md` + `.csv`, linked to their page and position.
 - 🔍 **OCR with Tesseract** for scanned pages and text inside images.
-- ⚠️ **Safety notices with their level.** Warning boxes whose level is only shown by the icon colour (red, orange, yellow…) are marked in the text, and their meaning is taken from the PDF's own legend ("Danger", "Warning"…). All of them are also listed in `avisos.md`.
+- ⚠️ **Safety notices with their level.** Warning boxes whose level is only shown by the icon colour (red, orange, yellow…) are marked in the text, and their meaning is taken from the PDF's own legend ("Danger", "Warning"…). Written notices that start with their word ("WARNING:", "PELIGRO", "IMPORTANTE"…, in some 20 European languages) are marked too, with that word as their level. All of them are also listed in `avisos.md`.
 - ✅ **Automatic validation:** PDF → output word coverage, broken references, duplicates, text out of reading order (interleaved columns, numbered lists out of sequence) and OCR confidence. When the column cut interleaves text (multi-language manuals in columns), the PDF's own writing order is used if it leaves less disorder.
 - ⚖️ **Permissive licences:** default engine pdfplumber (MIT) + pypdfium2 (Apache/BSD).
 

@@ -27,7 +27,7 @@ Then use the `pdf-a-markdown-ia` skill (`.claude/skills/pdf-a-markdown-ia/SKILL.
 - Always cite the page and id (`p004-f2`, `p005-t1`).
 - The text is verbatim from the PDF: do not rewrite it. `⟨ocr N %⟩` = read by OCR: say so when you rely on it.
 - `⟦x⟧` is a graphic symbol (●, ≥, ✓…), not the letter x. Translate it with the «Símbolos gráficos» (graphic symbols) table in INDICE.md.
-- Text between `*⚠ pNNN-aN · aviso de color …*` and `*⚠ fin pNNN-aN*` is a safety notice: always give its level (on the marker or in the «Avisos de seguridad» table in INDICE.md). For all of them at once, read `avisos.md`.
+- Text between `*⚠ pNNN-aN · aviso de color …*` or `*⚠ pNNN-aN · aviso escrito «…»*` and `*⚠ fin pNNN-aN*` is a safety notice: always give its level (on the marker or in the «Avisos de seguridad» table in INDICE.md). For all of them at once, read `avisos.md`.
 - Never suggest paid, sign-up or cloud services.
 
 ## Requirements (all free)

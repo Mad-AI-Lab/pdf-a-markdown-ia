@@ -15,7 +15,7 @@ Convierte cualquier PDF (digital, escaneado o mixto) en **Markdown troceado por 
 - 📝 **Texto original intacto.** No se resume ni se reescribe. Lo leído por OCR va marcado `⟨ocr N %⟩`.
 - 🖼️ **Figuras, planos y tablas aparte**, en WebP (sin pérdida para planos, con pérdida solo para fotos) y tablas en `.md` + `.csv`, enlazadas a su página y posición.
 - 🔍 **OCR con Tesseract** para páginas escaneadas y texto dentro de imágenes.
-- ⚠️ **Avisos de seguridad con su nivel.** Los recuadros de aviso cuyo nivel solo se ve por el color del icono (rojo, naranja, amarillo…) quedan marcados en el texto, con el significado sacado de la leyenda del propio PDF ("Peligro", "Advertencia"…). Además salen todos en `avisos.md`.
+- ⚠️ **Avisos de seguridad con su nivel.** Los recuadros de aviso cuyo nivel solo se ve por el color del icono (rojo, naranja, amarillo…) quedan marcados en el texto, con el significado sacado de la leyenda del propio PDF ("Peligro", "Advertencia"…). También se marcan los avisos escritos que empiezan por su palabra («WARNING:», «PELIGRO», «IMPORTANTE»…, en unos 20 idiomas europeos), con esa palabra como nivel. Además salen todos en `avisos.md`.
 - ✅ **Validación automática:** cobertura de palabras PDF → salida, referencias rotas, duplicados, texto fuera de orden (columnas mezcladas, listas numeradas desordenadas) y confianza del OCR. Si el corte por columnas mezcla el texto (manuales en varios idiomas a columnas), se usa el orden en que el propio PDF lo escribe cuando deja menos desorden.
 - ⚖️ **Licencias permisivas:** motor por defecto pdfplumber (MIT) + pypdfium2 (Apache/BSD).
 
