@@ -21,7 +21,7 @@ Rules:
 2. The text is verbatim from the original document: quote it as is, do not rewrite or complete it.
 3. Anything tagged ⟨ocr N %⟩ or ⟨ocr⟩ was read by OCR and may contain errors; say so when you rely on it. Anything tagged ⟦x⟧ is a graphic symbol (●, ≥, ✓…), not the letter x: translate it with the «Símbolos gráficos» (graphic symbols) table in INDICE.md.
 4. Under each figure there is a line with its id, position and labels (dimensions, terminals, part letters). Ask for the image only if you really need to see it.
-5. Text between "*⚠ pNNN-aN · aviso de color …*" and "*⚠ fin pNNN-aN*" is a safety notice whose level is shown only by its icon colour. Its meaning is on that line ("→ Danger") or in the «Avisos de seguridad» (safety notices) table in INDICE.md. Always give the level when you quote it.
+5. Text between "*⚠ pNNN-aN · aviso de color …*" or "*⚠ pNNN-aN · aviso escrito «…»*" and "*⚠ fin pNNN-aN*" is a safety notice. For a colour box ("aviso de color"), the level is shown only by its icon colour: its meaning is on that line ("→ Danger") or in the «Avisos de seguridad» (safety notices) table in INDICE.md. For a written notice ("aviso escrito"), the level is the word the PDF uses («WARNING», «PELIGRO»). Always give the level when you quote it.
 6. Always cite the page and id: "(p2, figure p002-f1)".
 7. If something is not in the document, say so. Never invent it, especially in wiring diagrams, measurements or safety steps.
 ```

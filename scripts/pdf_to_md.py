@@ -12,7 +12,7 @@ Salida por documento (output/<nombre-pdf>/):
                      planos/esquemas, con perdida solo para fotos)
     tables/          Cada tabla en .md y .csv
     refs.md          Referencias cruzadas: id -> pagina, posicion, seccion, texto ancla
-    avisos.md        Avisos de seguridad (recuadros con icono de color): pagina, nivel y texto
+    avisos.md        Avisos de seguridad (recuadros de color y avisos escritos): pagina, nivel y texto
     manifest.json    Metadatos completos (bbox, etiquetas, OCR, formato, avisos)
     _validacion.md   Cobertura de palabras PDF vs salida, orden de lectura, OCR y avisos
 
@@ -195,6 +195,19 @@ LEVEL_WORDS = {
     "atención", "atencion", "aviso", "gefahr", "warnung", "vorsicht", "achtung", "avertissement",
     "attention", "pericolo", "avvertenza", "attenzione", "perigo", "cuidado", "gevaar",
     "waarschuwing", "voorzichtig", "perill", "advertència", "atenció", "precaució",
+}
+# palabra con la que empieza un aviso escrito en un parrafo normal ("WARNING: ...", "IMPORTANTE")
+NOTICE_WORDS = LEVEL_WORDS | {
+    "importante", "important", "wichtig", "belangrijk", "advertencias", "advertències", "warnings",
+    "avisos", "avvertenze", "avertissements", "advertências", "precauciones",
+    "hinweis", "advertência", "atenção", "avviso", "avís", "opgelet",                 # de, pt, it, ca, nl
+    "ostrzeżenie", "uwaga", "niebezpieczeństwo", "ważne",                             # pl
+    "upozornění", "varování", "nebezpečí", "pozor", "důležité",                       # cs
+    "upozornenie", "varovanie", "nebezpečenstvo", "dôležité",                         # sk
+    "varning", "viktigt", "fara", "försiktighet", "advarsel", "vigtigt", "viktig",    # sv, da, no
+    "varoitus", "vaara", "huomio", "tärkeää", "figyelem", "figyelmeztetés", "veszély",  # fi, hu
+    "atenție", "avertisment", "pericol", "dikkat", "uyarı", "tehlike", "önemli",      # ro, tr
+    "внимание", "осторожно", "предупреждение", "опасность", "важно",                  # ru, bg
 }
 TESSDATA_URL = "https://github.com/tesseract-ocr/tessdata_fast/raw/main/{}.traineddata"
 KIT_DIR = Path(__file__).resolve().parent.parent
@@ -540,7 +553,118 @@ def is_callout_part(d, c):
     return bool(f) and len(f) == 3 and min(f) >= 0.75 and all(it[0] in ("re", "qu") for it in d.get("items") or [])
 
 
+def notice_word(raw):
+    """Palabra de aviso con la que empieza un parrafo ("WARNING:", "PELIGRO", "Caution!"), tal
+    como la escribe el PDF, o None. Tiene que ir en mayusculas o seguida de ":" o "!": "Warning
+    lights blink" o "Important to know" son frases normales."""
+    m = re.match(r"[^\w]*([^\W\d_]+)\s*(\S?)", raw)
+    if not m or m.group(1).lower() not in NOTICE_WORDS:
+        return None
+    w = m.group(1)
+    return w if (w.isupper() and len(w) > 1) or m.group(2) in (":", "!", "：") else None
+
+
+NOTICE_ITEM = re.compile(r"\s*(\d+(\.\d+)*[.)]?\s|[" + BULLETS + r"\-–]\s)")   # "2.1 ", "3) ", "• "
+
+
+def notice_start(raw, head):
+    """Palabra de aviso si `raw` empieza un aviso. Un titulo solo cuenta si es la palabra sola o
+    va seguida de ":" o "!" ("ADVERTENCIA: Nunca..."): "ADVERTENCIAS DE SEGURIDAD" es una seccion."""
+    w = notice_word(raw)
+    if not w or not head:
+        return w
+    alone = len(re.findall(r"[^\W\d_]+", raw)) == 1
+    nxt = re.match(r"[^\w]*[^\W\d_]+\s*(\S?)", raw).group(1)
+    return w if alone or nxt in (":", "!", "：") else None
+
+
+def notice_spans(b):
+    """Trozos del bloque (desde, hasta, palabra o None) por lineas. Un aviso empieza en una linea
+    que empieza por su palabra (tras un final de frase) y acaba al final del parrafo: una linea
+    corta que acaba en punto, un elemento numerado o con vineta, otro aviso o el final del bloque."""
+    raws, rects = b.get("raws") or [], b.get("rects") or []
+    n = len(raws)
+    if b["kind"] == "head" or n <= 1:
+        return [(0, len(b["md"]), notice_start(b["raw"], b["kind"] == "head"))]
+    widest = max(r.width for r in rects) or 1.0
+
+    def para_end(j):
+        """La linea j cierra su parrafo: acaba en punto y la primera palabra de la siguiente
+        habria cabido en ella (el salto de linea lo puso el autor, no el ajuste de linea)."""
+        if not raws[j].rstrip().endswith((".", "!", "?")):
+            return False
+        nxt = raws[j + 1].split() if j + 1 < n else []
+        if not nxt:
+            return True
+        char_w = rects[j].width / max(len(raws[j]), 1)
+        return rects[j].width + (len(nxt[0]) + 1) * char_w < widest * 0.98
+
+    starts = [j for j in range(n) if notice_start(raws[j], False)
+              and (j == 0 or raws[j - 1].rstrip().endswith((".", "!", "?", ":", ")")) or para_end(j - 1))]
+    if not starts:
+        return [(0, n, None)]
+    spans, pos = [], 0
+    for s in starts:
+        if s < pos:
+            continue
+        if s > pos:
+            spans.append((pos, s, None))
+        e = s + 1
+        while e < n and e not in starts and not NOTICE_ITEM.match(raws[e]) and not para_end(e - 1):
+            e += 1
+        spans.append((s, e, notice_start(raws[s], False)))
+        pos = e
+    if pos < n:
+        spans.append((pos, n, None))
+    return spans
+
+
+def find_written_notices(blocks, color_callouts):
+    """Avisos escritos: parrafos o lineas que empiezan por su palabra de aviso ("WARNING:",
+    "PELIGRO"). Parte los bloques de texto donde empieza y acaba cada aviso (el texto no cambia:
+    solo se anaden las marcas entre los trozos). Si la palabra va sola ("WARNING"), el aviso
+    incluye lo que sigue. Lo que ya esta dentro de un recuadro de color no se repite.
+    Devuelve (bloques, avisos); cada bloque de un aviso lleva "notice"."""
+    out, found = [], []
+    for b in blocks:
+        if b["kind"] not in ("text", "head") or any(center_in(b["rect"], c["rect"]) for c in color_callouts):
+            out.append(b)
+            continue
+        spans = notice_spans(b)
+        if len(spans) == 1 and spans[0][2] is None:
+            out.append(b)
+            continue
+        for lo, hi, w in spans:
+            if len(spans) == 1:
+                nb = b
+            else:
+                nb = dict(b, md=b["md"][lo:hi], raws=b["raws"][lo:hi], rects=b["rects"][lo:hi],
+                          raw=" ".join(b["raws"][lo:hi]))
+                nb["rect"] = pymupdf.Rect(nb["rects"][0])
+                for r in nb["rects"][1:]:
+                    nb["rect"] |= r
+            if w:
+                nb["notice"] = {"kind": "texto", "word": w, "meaning": w, "color": None}
+                found.append(nb["notice"])
+            out.append(nb)
+    # palabra sola ("WARNING" en su linea o como titulo): el aviso sigue en el trozo siguiente
+    for i, b in enumerate(out[:-1]):
+        nxt = out[i + 1]
+        if b.get("notice") and len(re.findall(r"[^\W\d_]+", b["raw"])) == 1 \
+                and nxt["kind"] in ("text", "head") and not nxt.get("notice") \
+                and not any(center_in(nxt["rect"], c["rect"]) for c in color_callouts):
+            nxt["notice"] = b["notice"]
+    for c in found:
+        parts = [b for b in out if b.get("notice") is c]
+        c["rect"] = pymupdf.Rect(parts[0]["rect"])
+        for b in parts[1:]:
+            c["rect"] |= b["rect"]
+    return out, found
+
+
 def callout_marker(c):
+    if c.get("kind") == "texto":
+        return f"*⚠ {c['id']} · aviso escrito «{c['word']}»*"
     if c.get("meaning"):
         return f"*⚠ {c['id']} · aviso de color {c['color']} → {c['meaning']} (leyenda p{c['legend_page']})*"
     return f"*⚠ {c['id']} · aviso de color {c['color']} (significado en INDICE)*"
@@ -1386,7 +1510,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
 
     body_size, furniture_keys, furniture_constant, symbol_fonts = analyze_document(doc)
     symbols = {}             # (fuente, glifo) -> {"count", "page", "bbox"} para la leyenda
-    all_callouts = []        # recuadros de aviso con color, en orden de lectura
+    all_callouts = []        # avisos (recuadros de color y escritos), en orden de lectura
     running_by_page = {}     # pno -> cabeceras/pies que cambian (seccion, n.º de prompt...)
     furniture_seen = {}
     heading_sizes = set()
@@ -1471,7 +1595,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         out_words = []
         running = []
         for b in text_blocks:
-            kept_md, kept_raw, sizes, all_bold = [], [], [], True
+            kept_md, kept_raw, kept_rect, sizes, all_bold = [], [], [], [], True
             for ln in b["lines"]:
                 md, raw = line_text(ln, symbol_fonts=symbol_fonts)
                 if not raw:
@@ -1518,6 +1642,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                     continue
                 kept_md.append(md)
                 kept_raw.append(raw)
+                kept_rect.append(lr)
                 out_words += words_of(raw)
                 for s in ln["spans"]:
                     if s["text"].strip():
@@ -1538,7 +1663,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 heading_sizes.add(size_key)
             r = pymupdf.Rect(b["bbox"])
             blocks.append({"kind": "head" if is_head else "text", "rect": r, "md": kept_md,
-                           "raw": raw_all, "size_key": size_key})
+                           "raw": raw_all, "size_key": size_key, "raws": kept_raw, "rects": kept_rect})
 
         for t in tabs:
             rows = t["rows"]
@@ -1575,11 +1700,19 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             if at is None:
                 at = next((i for i, b in enumerate(blocks) if b["rect"].y0 >= f["rect"].y0), len(blocks))
             blocks.insert(at, {"kind": "fig", "rect": f["rect"], "fig": f})
+        # avisos escritos con su palabra ("WARNING:", "PELIGRO"), fuera de los recuadros de color
+        blocks, written = find_written_notices(blocks, callouts)
+        for c in callouts:
+            c["kind"] = "color"
+            c["blocks"] = [i for i, b in enumerate(blocks) if center_in(b["rect"], c["rect"])]
+        for c in written:
+            c["blocks"] = [i for i, b in enumerate(blocks) if b.get("notice") is c]
+        callouts = callouts + written
         if callouts:
-            # marca de inicio antes del primer elemento del recuadro y de fin tras el ultimo
+            # marca de inicio antes del primer elemento del aviso y de fin tras el ultimo
             starts, ends = {}, {}
             for c in callouts:
-                idx = [i for i, b in enumerate(blocks) if center_in(b["rect"], c["rect"])]
+                idx = c["blocks"]
                 if not idx:
                     continue
                 c["text"] = " ".join(" ".join(blocks[i]["raw"] for i in idx
@@ -1629,13 +1762,15 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
     # leyenda de avisos del propio PDF: recuadro de color que empieza por "Danger", "Warning"...
     legend = {}              # color -> (palabra tal como la escribe el PDF, pagina)
     votes = {}
-    for c in all_callouts:
+    color_callouts = [c for c in all_callouts if c["kind"] == "color"]
+    written_notices = [c for c in all_callouts if c["kind"] == "texto"]
+    for c in color_callouts:
         m = re.match(r"[^\W\d_]+", c.get("text", ""))
         if m and m.group().lower() in LEVEL_WORDS:
             votes.setdefault(c["color"], Counter())[m.group().lower()] += 1
             legend.setdefault((c["color"], m.group().lower()), (m.group(), c["page"]))
     legend = {col: legend[(col, v.most_common(1)[0][0])] for col, v in votes.items()}
-    for c in all_callouts:
+    for c in color_callouts:
         if c["color"] in legend:
             c["meaning"], c["legend_page"] = legend[c["color"]]
 
@@ -2008,7 +2143,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
 
     # ------- avisos de seguridad: un icono de ejemplo por color + lista completa en avisos.md
     callout_colors = {}      # color -> {"count", "page", "image"} en orden de aparicion
-    for c in all_callouts:
+    for c in color_callouts:
         e = callout_colors.setdefault(c["color"], {"count": 0, "page": c["page"], "image": None})
         e["count"] += 1
         if e["image"] is None:
@@ -2019,9 +2154,10 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 (out / e["image"]).write_bytes(data)
             except Exception:
                 e["image"] = ""
-    callout_items = [{"id": c["id"], "page": c["page"], "bbox": rect_tuple(c["rect"]), "color": c["color"],
-                      "meaning": c.get("meaning", ""), "legend_page": c.get("legend_page"),
-                      "text": c.get("text", "")} for c in all_callouts]
+    callout_items = [{"id": c["id"], "page": c["page"], "kind": c["kind"], "bbox": rect_tuple(c["rect"]),
+                      "color": c["color"], "word": c.get("word", ""), "meaning": c.get("meaning", ""),
+                      "legend_page": c.get("legend_page"), "text": c.get("text", "")} for c in all_callouts]
+    written_words = Counter(c["word"] for c in written_notices)
 
     def callout_meaning(color):
         if color in legend:
@@ -2029,21 +2165,35 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         return f"(sin confirmar; convención habitual: {CALLOUT_CONVENTION.get(color, '—')})"
 
     if all_callouts:
-        av = [f"# Avisos de seguridad · {pdf_path.name}", "",
-              "Recuadros de aviso cuyo nivel solo se ve por el color del icono. Texto literal del PDF. "
-              "Significado de cada color: tabla «Avisos de seguridad» de [INDICE.md](INDICE.md).", ""]
+        av = [f"# Avisos de seguridad · {pdf_path.name}", "", "Texto literal del PDF."]
+        if color_callouts:
+            av.append("- **Recuadros de color:** su nivel solo se ve por el color del icono. Significado de "
+                      "cada color: tabla «Avisos de seguridad» de [INDICE.md](INDICE.md).")
+        if written_notices:
+            av.append("- **Avisos escritos:** párrafos que empiezan por su palabra de aviso (WARNING, PELIGRO…). "
+                      "El nivel es esa palabra, tal como la escribe el PDF.")
+        av.append("")
         for c in callout_items:
+            if c["kind"] == "texto":
+                av.append(f"- **{c['id']}** · p{c['page']} · escrito «{c['word']}»: «{md_escape_text(c['text'])}»")
+                continue
             sig = f" → {c['meaning']}" if c["meaning"] else ""
             av.append(f"- **{c['id']}** · p{c['page']} · {c['color']}{sig}: «{md_escape_text(c['text'])}»")
         (out / "avisos.md").write_text("\n".join(av) + "\n", encoding="utf-8")
         with open(out / "_validacion.md", "a", encoding="utf-8") as fh:
-            sin = [col for col in callout_colors if col not in legend]
-            fh.write("## Avisos de seguridad\n\n"
-                     f"- {len(all_callouts)} recuadros de aviso con color: "
-                     + ", ".join(f"{col} ×{e['count']}" for col, e in callout_colors.items()) + ".\n"
-                     + (f"- Significado sin confirmar: {', '.join(sin)}. Búscalo en la leyenda del PDF y "
-                        "rellénalo en la tabla «Avisos de seguridad» de INDICE.md.\n" if sin else
-                        "- Significado de todos los colores tomado de la leyenda del propio PDF.\n"))
+            fh.write("## Avisos de seguridad\n\n")
+            if color_callouts:
+                sin = [col for col in callout_colors if col not in legend]
+                fh.write(f"- {len(color_callouts)} recuadros de aviso con color: "
+                         + ", ".join(f"{col} ×{e['count']}" for col, e in callout_colors.items()) + ".\n"
+                         + (f"- Significado sin confirmar: {', '.join(sin)}. Búscalo en la leyenda del PDF y "
+                            "rellénalo en la tabla «Avisos de seguridad» de INDICE.md.\n" if sin else
+                            "- Significado de todos los colores tomado de la leyenda del propio PDF.\n"))
+            if written_notices:
+                fh.write(f"- {len(written_notices)} avisos escritos: "
+                         + ", ".join(f"{w} ×{n}" for w, n in written_words.items()) + ".\n"
+                         "- Límite: los avisos que solo están dibujados o que no empiezan por su palabra "
+                         "(PELIGRO, WARNING…) no se detectan.\n")
 
     # ------- refs.md
     refs = [f"# Referencias cruzadas · {pdf_path.name}", "",
@@ -2104,7 +2254,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             im = f"[{Path(s['image']).name}]({s['image']})" if s["image"] else "—"
             idx.append(f"| `{s['mark']}` | (sin describir) | {s['count']} | {s['first_page']} | {im} |")
         idx.append("")
-    if all_callouts:
+    if color_callouts:
         idx += ["## Avisos de seguridad", "",
                 "Recuadros de aviso cuyo nivel (peligro, advertencia, precaución…) solo se ve por el color "
                 "del icono. En las páginas van entre `*⚠ pNNN-aN · aviso de color …*` y `*⚠ fin pNNN-aN*`. "
@@ -2114,6 +2264,13 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             im = f"[{Path(e['image']).name}]({e['image']})" if e["image"] else "—"
             idx.append(f"| {col} | {callout_meaning(col)} | {e['count']} | {e['page']} | {im} |")
         idx.append("")
+    if written_notices:
+        if not color_callouts:
+            idx += ["## Avisos de seguridad", ""]
+        idx += ["**Avisos escritos** (párrafos que empiezan por su palabra de aviso; el nivel es esa palabra): "
+                + ", ".join(f"«{w}» ×{n}" for w, n in written_words.items())
+                + ". En las páginas van entre `*⚠ pNNN-aN · aviso escrito «…»*` y `*⚠ fin pNNN-aN*`. "
+                "Texto de cada uno: [avisos.md](avisos.md).", ""]
     if furniture_seen:
         idx += ["**Cabecera/pie repetido (omitido en las páginas):** "
                 + " · ".join(f"«{v}»" for v in sorted(furniture_seen.values())), ""]
