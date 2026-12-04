@@ -18,31 +18,20 @@ from __future__ import annotations
 import io
 import math
 import re
-import subprocess
-import sys
 
 # ----------------------------------------------------------------- dependencias
+# Versiones probadas (las mismas que requirements.txt). El script NO instala nada por su
+# cuenta: si falta algo, se para y dice el comando exacto para que lo instales tu.
+PAQUETES = {"pdfplumber": "pdfplumber==0.11.10", "pypdfium2": "pypdfium2==5.15.2"}
+
+
 def _ensure(mod, pkg):
     try:
         return __import__(mod)
     except ImportError:
-        print(f"Instalando {pkg} (solo la primera vez)...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", pkg])
-        import importlib
-        import site
-        importlib.invalidate_caches()
-        try:
-            if sys.prefix == sys.base_prefix and site.ENABLE_USER_SITE:
-                us = site.getusersitepackages()
-                if us not in sys.path:
-                    site.addsitedir(us)
-        except Exception:
-            pass
-        try:
-            return __import__(mod)
-        except ImportError:
-            raise SystemExit(f"{pkg} se ha instalado, pero este Python no lo ve todavia. "
-                             "Vuelve a ejecutar el mismo comando.")
+        raise SystemExit(f"Falta {pkg}. Esta skill no instala nada por su cuenta. Instalalo con:\n"
+                         f"    python -m pip install \"{PAQUETES[pkg]}\"\n"
+                         "o todo junto: python -m pip install -r requirements.txt")
 
 
 pdfplumber = _ensure("pdfplumber", "pdfplumber")

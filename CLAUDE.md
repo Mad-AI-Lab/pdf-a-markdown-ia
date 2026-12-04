@@ -32,5 +32,5 @@ Then use the `pdf-a-markdown-ia` skill (`.claude/skills/pdf-a-markdown-ia/SKILL.
 
 ## Requirements (all free)
 
-- Python 3.9 or newer. pdfplumber, pypdfium2 and Pillow install themselves.
-- Tesseract OCR only for scanned PDFs or text inside images. On Windows it tries to install it with `winget`. Without it, everything else works the same.
+- Python 3.11 or newer. pdfplumber, pypdfium2 and Pillow: `python -m pip install -r requirements.txt` (pinned versions). The scripts never install anything by themselves: if something is missing they stop and print the exact command. Show it to the user; do not install on your own.
+- Tesseract OCR only for scanned PDFs or text inside images. If it is missing, the conversion warns with the install command. Without it, everything else works the same.

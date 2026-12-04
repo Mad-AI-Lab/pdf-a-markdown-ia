@@ -1,6 +1,6 @@
 # 📄 PDF → Markdown para cualquier IA
 
-[![Release](https://img.shields.io/github/v/release/Mad-AI-Lab/pdf-a-markdown-ia)](https://github.com/Mad-AI-Lab/pdf-a-markdown-ia/releases) [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE) ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
+[![Release](https://img.shields.io/github/v/release/Mad-AI-Lab/pdf-a-markdown-ia)](https://github.com/Mad-AI-Lab/pdf-a-markdown-ia/releases) [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-green)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 
 🇬🇧 [English](README.md) · 🇪🇸 Español
 
@@ -21,7 +21,7 @@ Convierte cualquier PDF (digital, escaneado o mixto) en **Markdown troceado por 
 
 ## Instalación
 
-Requisitos: **Python 3.9+**. Las librerías se instalan solas la primera vez, o a mano:
+Requisitos: **Python 3.11+**. Instala las librerías (versiones probadas, fijadas):
 
 ```bash
 git clone https://github.com/Mad-AI-Lab/pdf-a-markdown-ia.git
@@ -33,11 +33,11 @@ OCR (opcional, solo para escaneados):
 
 | Sistema | Comando |
 |---|---|
-| Windows | `winget install -e --id UB-Mannheim.TesseractOCR` (el script lo intenta solo) |
+| Windows | `winget install -e --id UB-Mannheim.TesseractOCR` |
 | macOS | `brew install tesseract` |
 | Linux | `sudo apt install tesseract-ocr` |
 
-Los idiomas del OCR se descargan solos a `tessdata/`.
+Los scripts **nunca instalan nada por su cuenta**: si falta algo, se paran (o avisan) y dicen el comando exacto. Los idiomas del OCR se descargan a `tessdata/` desde una versión fija del repositorio oficial y solo se guardan si su huella SHA-256 coincide.
 
 ## Uso rápido
 
