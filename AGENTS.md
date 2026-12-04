@@ -15,7 +15,7 @@ python scripts/pdf_to_md.py "input/x.pdf" --idiomas eng+spa --ocr auto --out out
 ```
 
 - If `python` does not exist, use `py` or `python3` (on Windows, `scripts\ejecutar-python.cmd` tries all three).
-- Free dependencies: pdfplumber, pypdfium2 and Pillow (installed automatically) and Tesseract for OCR. Without Tesseract the conversion still runs and warns.
+- Free dependencies: pdfplumber, pypdfium2 and Pillow (pinned in `requirements.txt`; the scripts never install them by themselves) and Tesseract for OCR. Without Tesseract the conversion still runs and warns with the install command.
 - Do not use paid, sign-up or cloud services.
 - After converting, read `output/<doc>/_validacion.md`. Coverage must be **100 %** with 0 broken references. Every word under «Palabras no localizadas» (words not found) is really missing from the output: copy it verbatim from the PDF into its page or table and tell the user.
 - «Texto desordenado» (text out of order) must be **0**: for each listed page, put the lines back in the PDF's order without changing any word.

@@ -49,9 +49,10 @@ python scripts/pdf_to_md.py "input/manual.pdf" --out "D:/destination"
 Compare both engines: `python scripts/comparar_motores.py "<folder with PDFs>"` (needs `pymupdf` and `psutil`).
 
 ### Dependencies (all free, no sign-up)
-- **pdfplumber, pypdfium2 and Pillow:** the script installs them with pip on first run.
-- **Tesseract OCR:** if needed and missing, on Windows the script tries to install it with `winget` (Windows will ask for admin permission). If it cannot, the conversion **still runs** and warns. Manual: Windows `winget install -e --id UB-Mannheim.TesseractOCR` · macOS `brew install tesseract` · Linux `sudo apt install tesseract-ocr`.
-- **OCR languages:** downloaded automatically from the official `tesseract-ocr/tessdata_fast` repository into `tessdata/`.
+- **The scripts never install anything by themselves.** If something is missing they stop (or warn) and print the exact command. Show that command to the user and let them run it (or approve it): do not install packages or programs on your own.
+- **pdfplumber, pypdfium2 and Pillow:** tested versions pinned in `requirements.txt` (`python -m pip install -r requirements.txt`). Python 3.11+.
+- **Tesseract OCR:** only for scanned pages or text inside images. If it is missing, the conversion **still runs** and warns with the command: Windows `winget install -e --id UB-Mannheim.TesseractOCR` · macOS `brew install tesseract` · Linux: the `tesseract-ocr` package from the system package manager (needs administrator rights).
+- **OCR languages:** downloaded from a fixed version of the official `tesseract-ocr/tessdata_fast` repository into `tessdata/`, and kept only if their SHA-256 fingerprint matches (23 languages listed in the script). Other languages are never downloaded automatically: the warning says where to get them.
 
 **Never use or suggest paid or sign-up services:** cloud OCR, AI APIs or online converters.
 

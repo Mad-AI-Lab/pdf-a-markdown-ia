@@ -52,22 +52,15 @@ except Exception:
 
 
 # ----------------------------------------------------------------- dependencias
-def _pip_install(pkg, label):
-    print(f"Instalando {label} (solo la primera vez)...")
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", pkg])
-    import importlib
-    import site
-    importlib.invalidate_caches()
-    # pip pudo instalar en la carpeta de usuario recien creada (que Python no tenia en
-    # sys.path al arrancar). Solo se anade si este Python la usa: nunca dentro de un venv
-    # ni con -I / PYTHONNOUSERSITE, para no mezclar paquetes de otra instalacion.
-    try:
-        if sys.prefix == sys.base_prefix and site.ENABLE_USER_SITE:
-            user_site = site.getusersitepackages()
-            if user_site not in sys.path and Path(user_site).is_dir():
-                site.addsitedir(user_site)
-    except Exception:
-        pass
+# Versiones probadas (las mismas que requirements.txt). El script NO instala nada por su
+# cuenta: si falta algo, se para y dice el comando exacto para que lo instales tu.
+PAQUETES = {"pillow": "pillow==13.0.0", "pymupdf": "pymupdf==2.1"}
+
+
+def _falta(pkg, label):
+    raise SystemExit(f"Falta {label}. Esta skill no instala nada por su cuenta. Instalalo con:\n"
+                     f"    python -m pip install \"{PAQUETES[pkg]}\"\n"
+                     "o todo junto: python -m pip install -r requirements.txt")
 
 
 def _load_pymupdf():
@@ -81,27 +74,17 @@ def _load_pymupdf():
         return fitz
     except ImportError:
         pass
-    _pip_install("pymupdf", "PyMuPDF")
-    try:
-        import pymupdf  # noqa
-    except ImportError:
-        raise SystemExit("PyMuPDF se ha instalado, pero este Python no lo ve todavia. "
-                         "Vuelve a ejecutar el mismo comando.")
-    return pymupdf
+    _falta("pymupdf", "PyMuPDF (solo para --motor pymupdf; licencia AGPL)")
 
 
 def _load_pillow():
     try:
         from PIL import Image, features  # noqa
     except ImportError:
-        _pip_install("pillow", "Pillow")
-        try:
-            from PIL import Image, features  # noqa
-        except ImportError:
-            raise SystemExit("Pillow se ha instalado, pero este Python no lo ve todavia. "
-                             "Vuelve a ejecutar el mismo comando.")
+        _falta("pillow", "Pillow")
     if not features.check("webp"):
-        raise SystemExit("Tu Pillow no tiene soporte WebP. Ejecuta: python -m pip install -U pillow")
+        raise SystemExit("Tu Pillow no tiene soporte WebP. Instala la version probada con: "
+                         f"python -m pip install \"{PAQUETES['pillow']}\"")
     return Image
 
 
@@ -209,7 +192,34 @@ NOTICE_WORDS = LEVEL_WORDS | {
     "atenție", "avertisment", "pericol", "dikkat", "uyarı", "tehlike", "önemli",      # ro, tr
     "внимание", "осторожно", "предупреждение", "опасность", "важно",                  # ru, bg
 }
-TESSDATA_URL = "https://github.com/tesseract-ocr/tessdata_fast/raw/main/{}.traineddata"
+TESSDATA_COMMIT = "87416418657359cb625c412a48b6e1d6d41c29bd"   # tessdata_fast oficial, version fija (2024-08-01)
+TESSDATA_URL = "https://github.com/tesseract-ocr/tessdata_fast/raw/" + TESSDATA_COMMIT + "/{}.traineddata"
+# Huella SHA-256 de cada idioma en esa version. Un idioma que no este aqui no se descarga solo.
+TESSDATA_SHA256 = {
+    "bul": "aebc9b0fcc8cfaf8a9f38a02bb7b85052bd850744696a2c11cf0081820e5b21e",
+    "cat": "250db73cd5b380d2798581295dc12f20d0828cdb335a65d833d12dfdbf57117d",
+    "ces": "934bcaf97ef3348413263331131c9fa7f55f30db333c711929c124fb635f7e1b",
+    "dan": "acb1fd074487a31d1294fcdfd7d7c673467ffd8aeacb2ccd61ebcbf04eb4e2fa",
+    "deu": "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d",
+    "ell": "4fba8a0b461038d51f1c20d043d4f2ac38c4e778f1b90830847f7bd8fa3ba726",
+    "eng": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    "eus": "40e7418296c355d9fd9ca843d115c51e740089e576e887443e61704823cd6624",
+    "fin": "61a04cd62b507c3d9ae0e1cda399e6715ebf49dea9df47897c8acdcd3bd3e13c",
+    "fra": "ced037562e8c80c13122dece28dd477d399af80911a28791a66a63ac1e3445ca",
+    "glg": "7947619c5544d86849f563bd737ad90dbea9f5319fbd838c4747a7a1cd40b260",
+    "hun": "35067e7cfe102dcdc953f9a758fdfaa6296b17a1ee6d874ee780fa306430b9fb",
+    "ita": "b8f89e1e785118dac4d51ae042c029a64edb5c3ee42ef73027a6d412748d8827",
+    "nld": "ced0e5e046a84c908a6aa7accbef9a232c4a5d9a8276691b81c6ee64d02963f6",
+    "nor": "0451eb4f8049ae78196806bf878a389a2f40f1386fe038568cf4441226ba6ef2",
+    "pol": "c4476cdbc0e33d898d32345122b7be1cbf85ace15f920f06c7714756e1ef79b2",
+    "por": "c4932b937207a9514b7514d518b931a99938c02a28a5a5a553f8599ed58b7deb",
+    "ron": "9adfde6b51ba4b97efd10ea37c3070fd3fc2bad7815e81f5c3c198cd96216cc9",
+    "rus": "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225",
+    "slk": "fbcc400a9c74c6a13d922fcb1211b655d1b165387b675ed75cd2dbd756b974a5",
+    "spa": "6f2e04d02774a18f01bed44b1111f2cd7f3ba7ac9dc4373cd3f898a40ea6b464",
+    "swe": "f7304988d41f833efebcc2d529df54b1903ecebbc3da1faabd19a0fddd4fe586",
+    "tur": "7393381111e1152420fc4092cb44eef4237580d21b92bf30d7d221aad192c6b7",
+}
 KIT_DIR = Path(__file__).resolve().parent.parent
 WORKERS = max(1, min(8, os.cpu_count() or 1))   # hilos en paralelo para WebP y OCR de figuras
 BULLETS = "•●▪■◦‣∙·"
@@ -268,7 +278,7 @@ def md_escape_text(s):
 
 
 def md_escape_line(s):
-    s = s.replace("­", "")  # guion blando invisible
+    s = s.replace("\u00ad", "")  # guion blando invisible
     if re.match(r"^\d+\.\s", s):
         s = re.sub(r"^(\d+)\.", r"\1\\.", s)       # "2. Paso" -> "2\. Paso" (no lista renumerada)
     elif re.match(r"^(#|>|\+\s|=+$|-{3,}$)", s):
@@ -395,7 +405,7 @@ def join_lines(lines_md):
     out = []
     bullet_pending = False
     for ln in lines_md:
-        s = re.sub(r"[ \t -​]+", " ", ln).strip()
+        s = re.sub(r"[ \t\u2000-\u200b]+", " ", ln).strip()
         if not s or s.replace("*", "").strip() == "":
             continue
         if s.replace("*", "").strip() in BULLETS + "-–":   # viñeta sola en su linea
@@ -765,9 +775,9 @@ class OCR:
         self.tessdata = None
         self.version = ""
         self.cache = {}
-        self.tried_install = False
+        self.avisado = False
         if mode != "no":
-            self._setup(install=False)
+            self._setup()
 
     @staticmethod
     def _find_exe():
@@ -795,12 +805,8 @@ class OCR:
         out = (r.stdout + r.stderr).decode("utf-8", "replace").splitlines()
         return {x.strip() for x in out if x.strip() and " " not in x.strip()}
 
-    def _setup(self, install):
+    def _setup(self):
         self.exe = self._find_exe()
-        if not self.exe and install and not self.tried_install:
-            self.tried_install = True
-            self._install()
-            self.exe = self._find_exe()
         if not self.exe:
             return
         try:
@@ -810,18 +816,13 @@ class OCR:
         wanted = [x for x in self.langs.split("+") if x]
         if set(wanted) <= self._langs_available():
             return
-        # faltan idiomas: se descargan gratis (repositorio oficial) a la carpeta del kit
+        # faltan idiomas: se descargan gratis (repositorio oficial, version fija) a la carpeta
+        # del kit y solo se guardan si su huella SHA-256 coincide
         local = KIT_DIR / "tessdata"
         local.mkdir(exist_ok=True)
         for lang in set(wanted + ["eng"]):
-            dst = local / f"{lang}.traineddata"
-            if dst.exists():
-                continue
-            try:
-                print(f"Descargando idioma OCR '{lang}' (gratis, solo la primera vez)...")
-                urllib.request.urlretrieve(TESSDATA_URL.format(lang), dst)
-            except Exception as e:
-                self.warnings.append(f"OCR: no se pudo descargar el idioma '{lang}' ({e}).")
+            if not (local / f"{lang}.traineddata").exists():
+                self._descargar_idioma(lang, local)
         if set(wanted) <= self._langs_available(local):
             self.tessdata = local
         else:
@@ -833,26 +834,42 @@ class OCR:
                 self.warnings.append("OCR desactivado: no hay ningun idioma disponible.")
                 self.exe = None
 
-    def _install(self):
-        if os.name != "nt" or not shutil.which("winget"):
-            return
-        print("Instalando Tesseract OCR (gratis, codigo abierto). "
-              "Windows puede pedirte permiso: pulsa 'Si'.")
+    def _descargar_idioma(self, lang, carpeta):
+        """Baja un idioma de Tesseract y lo guarda solo si su huella SHA-256 es la esperada."""
+        esperado = TESSDATA_SHA256.get(lang)
+        url = TESSDATA_URL.format(lang)
+        if not esperado:
+            self.warnings.append(f"OCR: el idioma '{lang}' no esta en la lista comprobada y no se "
+                                 f"descarga solo. Si lo necesitas, bajalo de {url} a {carpeta}.")
+            return False
+        dst = Path(carpeta) / f"{lang}.traineddata"
+        tmp = dst.with_name(dst.name + ".descarga")
         try:
-            subprocess.run(["winget", "install", "-e", "--id", "UB-Mannheim.TesseractOCR",
-                            "--accept-source-agreements", "--accept-package-agreements", "--silent"],
-                           timeout=900)
-        except Exception:
-            pass
+            print(f"Descargando idioma OCR '{lang}' (gratis, solo la primera vez)...")
+            urllib.request.urlretrieve(url, tmp)
+            if hashlib.sha256(tmp.read_bytes()).hexdigest() != esperado:
+                self.warnings.append(f"OCR: el idioma '{lang}' descargado no coincide con su huella "
+                                     "SHA-256 y se ha descartado.")
+                return False
+            os.replace(tmp, dst)
+            return True
+        except Exception as e:
+            self.warnings.append(f"OCR: no se pudo descargar el idioma '{lang}' ({e}).")
+            return False
+        finally:
+            if tmp.exists():
+                tmp.unlink()
 
     def ensure(self):
-        """Llamado cuando el documento REALMENTE necesita OCR (escaneos, texto en trazos)."""
-        if self.mode != "no" and not self.exe and not self.tried_install:
-            self._setup(install=True)
+        """Llamado cuando el documento REALMENTE necesita OCR (escaneos, texto en trazos).
+        No instala nada: si falta Tesseract, avisa una vez con el comando exacto."""
+        if self.mode != "no" and not self.exe and not self.avisado:
+            self.avisado = True
+            self._setup()
             if not self.exe:
                 self.warnings.append(
-                    "OCR no disponible: instala Tesseract (gratis) con "
-                    "`winget install -e --id UB-Mannheim.TesseractOCR` y vuelve a convertir. "
+                    "OCR no disponible: esta skill no instala programas por su cuenta. Instala "
+                    "Tesseract (gratis) con `winget install -e --id UB-Mannheim.TesseractOCR` (Windows), `brew install tesseract` (macOS) o `sudo apt install tesseract-ocr` (Linux) y vuelve a convertir. "
                     "Mientras tanto esas zonas quedan solo como imagen.")
         return self.exe is not None
 
@@ -866,7 +883,7 @@ class OCR:
             return []
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
-        key = hashlib.sha1(img.tobytes()).hexdigest() + f"/{psm}"
+        key = hashlib.sha1(img.tobytes(), usedforsecurity=False).hexdigest() + f"/{psm}"
         if key in self.cache:
             return self.cache[key]
         with tempfile.TemporaryDirectory() as td:
@@ -1957,7 +1974,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
     try:
         for it, fu in jobs:
             res = fu.result()
-            h = hashlib.sha1(res["data"]).hexdigest()
+            h = hashlib.sha1(res["data"], usedforsecurity=False).hexdigest()
             if h in hashes:
                 name = hashes[h]
                 it["origin"] += " (repetida)"

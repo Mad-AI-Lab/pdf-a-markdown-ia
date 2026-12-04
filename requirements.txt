@@ -1,10 +1,14 @@
+# Tested versions, pinned. The scripts never install anything by themselves:
+# if something is missing they stop and print the exact command.
+# Needs Python 3.11+ (Pillow 13).
+#
 # Default engine (permissive licences, free for commercial use)
-pdfplumber>=0.11      # MIT (includes pdfminer.six, MIT)
-pypdfium2>=4.30       # Apache-2.0 / BSD-3 (PDFium)
-pillow>=10.0          # MIT-CMU
+pdfplumber==0.11.10   # MIT (includes pdfminer.six, MIT)
+pypdfium2==5.15.2     # Apache-2.0 / BSD-3 (PDFium)
+pillow==13.0.0        # MIT-CMU
 #
 # Optional (not installed by default):
-#   pymupdf>=1.24     # AGPL-3.0 - only for --motor pymupdf or comparar_motores.py
+#   pymupdf==2.1      # AGPL-3.0 - only for --motor pymupdf or comparar_motores.py
 #   psutil            # only for comparar_motores.py
 #
 # OCR (optional, free): Tesseract (Apache-2.0) is not installed with pip.
