@@ -103,10 +103,17 @@ class IdiomasOCR(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _bajar(self, contenido):
-        def falsa(url, dst):
-            Path(dst).write_bytes(contenido)
-            return dst, None
-        return mock.patch.object(conv.urllib.request, "urlretrieve", falsa)
+        import io
+
+        class Respuesta(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.close()
+
+        return mock.patch.object(conv.urllib.request, "urlopen",
+                                 lambda url, timeout=None: Respuesta(contenido))
 
     def test_la_descarga_va_a_una_version_fija_del_repo_oficial(self):
         self.assertNotIn("/main/", conv.TESSDATA_URL)
@@ -130,7 +137,8 @@ class IdiomasOCR(unittest.TestCase):
         self.assertIn("huella", self.avisos[0])
 
     def test_idioma_sin_huella_conocida_no_se_descarga(self):
-        with mock.patch.object(conv.urllib.request, "urlretrieve", _prohibido):
+        with mock.patch.object(conv.urllib.request, "urlopen", _prohibido), \
+                mock.patch.object(conv.urllib.request, "urlretrieve", _prohibido):
             self.assertFalse(self.ocr._descargar_idioma("zzz", self.tmp))
         self.assertEqual(list(self.tmp.iterdir()), [])
         self.assertIn("zzz", self.avisos[0])

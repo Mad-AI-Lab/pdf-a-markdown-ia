@@ -194,6 +194,8 @@ NOTICE_WORDS = LEVEL_WORDS | {
 }
 TESSDATA_COMMIT = "87416418657359cb625c412a48b6e1d6d41c29bd"   # tessdata_fast oficial, version fija (2024-08-01)
 TESSDATA_URL = "https://github.com/tesseract-ocr/tessdata_fast/raw/" + TESSDATA_COMMIT + "/{}.traineddata"
+TESSDATA_TIMEOUT = 60                    # segundos sin respuesta antes de rendirse
+TESSDATA_MAX_BYTES = 100 * 1024 * 1024   # ningun idioma de tessdata_fast llega a esto
 # Huella SHA-256 de cada idioma en esa version. Un idioma que no este aqui no se descarga solo.
 TESSDATA_SHA256 = {
     "bul": "aebc9b0fcc8cfaf8a9f38a02bb7b85052bd850744696a2c11cf0081820e5b21e",
@@ -776,6 +778,7 @@ class OCR:
         self.version = ""
         self.cache = {}
         self.avisado = False
+        self.sin_idioma = False   # Tesseract esta, pero no hay ninguno de los idiomas pedidos
         if mode != "no":
             self._setup()
 
@@ -820,9 +823,8 @@ class OCR:
         # del kit y solo se guardan si su huella SHA-256 coincide
         local = KIT_DIR / "tessdata"
         local.mkdir(exist_ok=True)
-        for lang in set(wanted + ["eng"]):
-            if not (local / f"{lang}.traineddata").exists():
-                self._descargar_idioma(lang, local)
+        for lang in sorted(set(wanted + ["eng"])):
+            self._preparar_idioma(lang, local)
         if set(wanted) <= self._langs_available(local):
             self.tessdata = local
         else:
@@ -831,8 +833,25 @@ class OCR:
                 self.tessdata, self.langs = local, "+".join(sorted(have))
                 self.warnings.append(f"OCR: se usara solo '{self.langs}'.")
             else:
-                self.warnings.append("OCR desactivado: no hay ningun idioma disponible.")
+                self.warnings.append(f"OCR desactivado: Tesseract esta instalado, pero no hay ningun "
+                                     f"idioma disponible de los pedidos ('{self.langs}').")
                 self.exe = None
+                self.sin_idioma = True
+
+    def _preparar_idioma(self, lang, carpeta):
+        """Deja el idioma listo en la carpeta. Si ya estaba y es de la lista comprobada, mira su
+        huella: un archivo a medias o cambiado se quita y se vuelve a bajar."""
+        dst = Path(carpeta) / f"{lang}.traineddata"
+        esperado = TESSDATA_SHA256.get(lang)
+        if dst.exists():
+            if not esperado:
+                return True        # puesto a mano por el usuario: se respeta
+            if hashlib.sha256(dst.read_bytes()).hexdigest() == esperado:
+                return True
+            self.warnings.append(f"OCR: el idioma '{lang}' que habia en disco no coincide con su "
+                                 "huella SHA-256 (a medias o cambiado): se quita y se vuelve a bajar.")
+            dst.unlink()
+        return self._descargar_idioma(lang, carpeta)
 
     def _descargar_idioma(self, lang, carpeta):
         """Baja un idioma de Tesseract y lo guarda solo si su huella SHA-256 es la esperada."""
@@ -846,7 +865,17 @@ class OCR:
         tmp = dst.with_name(dst.name + ".descarga")
         try:
             print(f"Descargando idioma OCR '{lang}' (gratis, solo la primera vez)...")
-            urllib.request.urlretrieve(url, tmp)
+            # con tiempo limite y tope de tamano: si GitHub no responde, la conversion no se cuelga
+            with urllib.request.urlopen(url, timeout=TESSDATA_TIMEOUT) as r, open(tmp, "wb") as f:
+                total = 0
+                while True:
+                    trozo = r.read(1024 * 1024)
+                    if not trozo:
+                        break
+                    total += len(trozo)
+                    if total > TESSDATA_MAX_BYTES:
+                        raise ValueError("la descarga es demasiado grande")
+                    f.write(trozo)
             if hashlib.sha256(tmp.read_bytes()).hexdigest() != esperado:
                 self.warnings.append(f"OCR: el idioma '{lang}' descargado no coincide con su huella "
                                      "SHA-256 y se ha descartado.")
@@ -863,7 +892,7 @@ class OCR:
     def ensure(self):
         """Llamado cuando el documento REALMENTE necesita OCR (escaneos, texto en trazos).
         No instala nada: si falta Tesseract, avisa una vez con el comando exacto."""
-        if self.mode != "no" and not self.exe and not self.avisado:
+        if self.mode != "no" and not self.exe and not self.avisado and not self.sin_idioma:
             self.avisado = True
             self._setup()
             if not self.exe:
