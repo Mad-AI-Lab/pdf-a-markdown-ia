@@ -136,5 +136,59 @@ class TesseractSinElIdioma(unittest.TestCase):
         self.assertIn("idioma", texto)
 
 
+def _ocr_sin_idiomas(tmp):
+    """OCR con Tesseract 'instalado' pero sin ningun idioma (todo simulado)."""
+    ejecutado = mock.Mock(stdout=b"tesseract 5.4.0\n", stderr=b"")
+    with mock.patch.object(conv, "KIT_DIR", tmp), \
+            mock.patch.object(conv.OCR, "_find_exe", staticmethod(lambda: "tesseract")), \
+            mock.patch.object(conv.OCR, "_run", lambda self, args, **kw: ejecutado), \
+            mock.patch.object(conv.OCR, "_langs_available", lambda self, tessdata=None: set()), \
+            mock.patch.object(conv.OCR, "_descargar_idioma", lambda self, lang, carpeta: False):
+        return conv.OCR("jpn", "auto", [])
+
+
+class AvisosDeArranqueDelOCR(unittest.TestCase):
+    def test_los_avisos_al_preparar_el_ocr_llegan_al_informe_de_cada_documento(self):
+        sys.path.insert(0, str(RAIZ / "tests"))
+        import contextlib
+        import pdf_sintetico as ps
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        ocr = _ocr_sin_idiomas(tmp)
+        pagina = ps.Pagina()
+        pagina.texto(72, 700, "Texto de prueba inventado.")
+        resultados = []
+        for nombre in ("uno.pdf", "dos.pdf"):
+            pdf = ps.guardar([pagina], tmp / nombre)
+            with contextlib.redirect_stdout(io.StringIO()):
+                resultados.append(conv.convert(pdf, tmp / "out", 150, False, ocr))
+        for r in resultados:
+            self.assertTrue(any("OCR desactivado" in w for w in r["warnings"]), r["warnings"])
+
+
+class TesseractInstaladoDespues(unittest.TestCase):
+    def test_si_se_instala_tesseract_a_mitad_de_un_lote_se_usa(self):
+        with mock.patch.object(conv.OCR, "_find_exe", staticmethod(lambda: None)):
+            ocr = conv.OCR("spa", "auto", [])
+        self.assertFalse(ocr.ready)
+        ejecutado = mock.Mock(stdout=b"tesseract 5.4.0\n", stderr=b"")
+        with mock.patch.object(conv.OCR, "_find_exe", staticmethod(lambda: "tesseract")), \
+                mock.patch.object(conv.OCR, "_run", lambda self, args, **kw: ejecutado), \
+                mock.patch.object(conv.OCR, "_langs_available", lambda self, tessdata=None: {"spa", "eng"}):
+            self.assertTrue(ocr.ensure())
+        self.assertFalse(any("Instala" in a for a in ocr.warnings), ocr.warnings)
+
+
+class VersionDePython(unittest.TestCase):
+    def test_el_script_para_con_un_mensaje_claro_si_python_es_anterior_a_3_11(self):
+        texto = (RAIZ / "scripts" / "pdf_to_md.py").read_text(encoding="utf-8")
+        # tiene que estar antes de cargar las librerias, que ya fallan con Python antiguo
+        self.assertIn("sys.version_info < (3, 11)", texto[:texto.index("def _motor_elegido")])
+
+    def test_el_mensaje_de_arranque_no_promete_instalar_nada(self):
+        texto = (RAIZ / "scripts" / "pdf_to_md.py").read_text(encoding="utf-8")
+        self.assertNotIn("se intentara instalar", texto)
+
+
 if __name__ == "__main__":
     unittest.main()
