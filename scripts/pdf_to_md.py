@@ -45,6 +45,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+if sys.version_info < (3, 11):
+    raise SystemExit("Hace falta Python 3.11 o superior (este es " + sys.version.split()[0] + "). "
+                     "Instalalo gratis desde https://www.python.org/downloads/")
+
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -777,10 +781,11 @@ class OCR:
         self.tessdata = None
         self.version = ""
         self.cache = {}
-        self.avisado = False
-        self.sin_idioma = False   # Tesseract esta, pero no hay ninguno de los idiomas pedidos
+        self.avisado = False      # ya se aviso de que no hay OCR (falta Tesseract o los idiomas)
+        antes = len(warnings)
         if mode != "no":
             self._setup()
+        self.avisos_inicio = warnings[antes:]   # convert() los copia al informe de cada documento
 
     @staticmethod
     def _find_exe():
@@ -825,18 +830,17 @@ class OCR:
         local.mkdir(exist_ok=True)
         for lang in sorted(set(wanted + ["eng"])):
             self._preparar_idioma(lang, local)
-        if set(wanted) <= self._langs_available(local):
+        have = self._langs_available(local) & set(wanted)
+        if have == set(wanted):
             self.tessdata = local
+        elif have:
+            self.tessdata, self.langs = local, "+".join(sorted(have))
+            self.warnings.append(f"OCR: se usara solo '{self.langs}'.")
         else:
-            have = self._langs_available(local) & set(wanted)
-            if have:
-                self.tessdata, self.langs = local, "+".join(sorted(have))
-                self.warnings.append(f"OCR: se usara solo '{self.langs}'.")
-            else:
-                self.warnings.append(f"OCR desactivado: Tesseract esta instalado, pero no hay ningun "
-                                     f"idioma disponible de los pedidos ('{self.langs}').")
-                self.exe = None
-                self.sin_idioma = True
+            self.warnings.append(f"OCR desactivado: Tesseract esta instalado, pero no hay ningun "
+                                 f"idioma disponible de los pedidos ('{self.langs}').")
+            self.exe = None
+            self.avisado = True   # ya avisado: ensure() no debe decir que falta Tesseract
 
     def _preparar_idioma(self, lang, carpeta):
         """Deja el idioma listo en la carpeta. Si ya estaba y es de la lista comprobada, mira su
@@ -846,8 +850,9 @@ class OCR:
         if dst.exists():
             if not esperado:
                 return True        # puesto a mano por el usuario: se respeta
-            if hashlib.sha256(dst.read_bytes()).hexdigest() == esperado:
-                return True
+            with open(dst, "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() == esperado:
+                    return True
             self.warnings.append(f"OCR: el idioma '{lang}' que habia en disco no coincide con su "
                                  "huella SHA-256 (a medias o cambiado): se quita y se vuelve a bajar.")
             dst.unlink()
@@ -866,17 +871,15 @@ class OCR:
         try:
             print(f"Descargando idioma OCR '{lang}' (gratis, solo la primera vez)...")
             # con tiempo limite y tope de tamano: si GitHub no responde, la conversion no se cuelga
+            huella, total = hashlib.sha256(), 0
             with urllib.request.urlopen(url, timeout=TESSDATA_TIMEOUT) as r, open(tmp, "wb") as f:
-                total = 0
-                while True:
-                    trozo = r.read(1024 * 1024)
-                    if not trozo:
-                        break
+                while trozo := r.read(1024 * 1024):
                     total += len(trozo)
                     if total > TESSDATA_MAX_BYTES:
                         raise ValueError("la descarga es demasiado grande")
+                    huella.update(trozo)
                     f.write(trozo)
-            if hashlib.sha256(tmp.read_bytes()).hexdigest() != esperado:
+            if huella.hexdigest() != esperado:
                 self.warnings.append(f"OCR: el idioma '{lang}' descargado no coincide con su huella "
                                      "SHA-256 y se ha descartado.")
                 return False
@@ -892,14 +895,15 @@ class OCR:
     def ensure(self):
         """Llamado cuando el documento REALMENTE necesita OCR (escaneos, texto en trazos).
         No instala nada: si falta Tesseract, avisa una vez con el comando exacto."""
-        if self.mode != "no" and not self.exe and not self.avisado and not self.sin_idioma:
+        if self.mode != "no" and not self.exe and not self.avisado:
             self.avisado = True
-            self._setup()
-            if not self.exe:
-                self.warnings.append(
-                    "OCR no disponible: esta skill no instala programas por su cuenta. Instala "
-                    "Tesseract (gratis) con `winget install -e --id UB-Mannheim.TesseractOCR` (Windows), `brew install tesseract` (macOS) o `sudo apt install tesseract-ocr` (Linux) y vuelve a convertir. "
-                    "Mientras tanto esas zonas quedan solo como imagen.")
+            self._setup()   # una sola vez mas: por si Tesseract se instalo despues de empezar
+            if self.exe or self._find_exe():
+                return self.exe is not None   # esta instalado: si falta idioma, _setup ya lo dijo
+            self.warnings.append(
+                "OCR no disponible: esta skill no instala programas por su cuenta. Instala "
+                "Tesseract (gratis) con `winget install -e --id UB-Mannheim.TesseractOCR` (Windows), `brew install tesseract` (macOS) o `sudo apt install tesseract-ocr` (Linux) y vuelve a convertir. "
+                "Mientras tanto esas zonas quedan solo como imagen.")
         return self.exe is not None
 
     @property
@@ -1540,8 +1544,8 @@ def table_markdown(rows):
 # ----------------------------------------------------------------- conversion
 def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"):
     ocr_stats = {"pages": [], "figures": 0, "cells": 0}
-    warnings = []
-    ocr.warnings = warnings          # avisos del OCR van al informe de este documento
+    warnings = list(ocr.avisos_inicio)   # los de preparar el OCR salen en el informe de cada documento
+    ocr.warnings = warnings              # avisos del OCR van al informe de este documento
     doc = pymupdf.open(pdf_path)
     if doc.needs_pass:
         raise SystemExit(f"'{pdf_path.name}' esta protegido con contrasena.")
@@ -2403,7 +2407,7 @@ def main():
         raise SystemExit("--idiomas debe ser como 'spa+eng' (codigos de Tesseract unidos por +)")
     ocr = OCR(a.idiomas, a.ocr, [])
     if a.ocr != "no":
-        print(f"OCR: {ocr.version or 'Tesseract no encontrado (se intentara instalar si hace falta)'} · idiomas {ocr.langs}")
+        print(f"OCR: {ocr.version or 'Tesseract no encontrado'} · idiomas {ocr.langs}")
     for p in pdfs:
         print(f"→ {p.name}")
         r = convert(p, out_root, a.dpi, a.completo, ocr)
