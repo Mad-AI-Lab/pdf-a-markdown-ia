@@ -160,6 +160,8 @@ LINEART_MAX_PX = 3200        # planos: lado maximo (no se reduce por debajo para
 WEBP_PHOTO_QUALITY = 80      # calidad WebP solo para fotos
 OCR_DPI = 300                # resolucion para OCR de paginas escaneadas y celdas
 OCR_MIN_CONF = 50            # palabras OCR por debajo se descartan como ruido
+OCR_GIRO_CONF = 80           # pagina escaneada leida por debajo: se prueba girada (escaneos del reves)
+OCR_GIRO_MEJORA = 1.2        # un giro se acepta si lee al menos un 20 % mas (suma de confianzas)
 OCR_DOUBT_CONF = 75          # por debajo se listan como "dudosas"
 OCR_FIG_MIN_MEAN = 70        # figura cuyo OCR tiene media inferior = foto/textura sin texto real
 OCR_FIG_MIN_PX = 120        # no se hace OCR de imagenes mas pequenas
@@ -271,10 +273,19 @@ def norm_furniture(s):
     return re.sub(r"\d+", "#", s.strip().lower())
 
 
+VINETAS = "•·▪‣◦●○■□►▶–"   # vinetas que el PDF pega a la palabra y el .md escribe como "- "
+
+
 def words_of(text):
-    """Tokens comparables para la validacion (ignora signos sueltos)."""
+    """Tokens comparables para la validacion (ignora signos sueltos, vinetas pegadas al
+    principio y los escapes del Markdown, como "palabra\\." o "\\#3")."""
     text = text.replace("\xad", "")   # guion blando invisible: el .md lo quita al escribir
-    return [w for w in re.split(r"\s+", text) if w and re.search(r"\w", w)]
+    out = []
+    for w in re.split(r"\s+", text):
+        w = re.sub(r"\\(?=[^\w\s])", "", w).lstrip(VINETAS)
+        if w and re.search(r"\w", w):
+            out.append(w)
+    return out
 
 
 def md_escape_text(s):
@@ -909,6 +920,23 @@ class OCR:
     @property
     def ready(self):
         return self.exe is not None
+
+    def read_upright(self, img, psm=3):
+        """Lee una pagina escaneada que puede estar girada. Si la lectura derecha sale floja,
+        la prueba girada 90/180/270 y se queda el giro que lee claramente mejor.
+        Devuelve (palabras, giro aplicado en grados, como Image.rotate)."""
+        def nota(words):   # suma de confianzas: premia leer mas palabras y con mas seguridad
+            return sum(w["conf"] for w in words)
+        best = self.read(img, psm)
+        conf, _ = ocr_summary(best)
+        if conf >= OCR_GIRO_CONF:
+            return best, 0
+        giro = 0
+        for g in (90, 180, 270):
+            words = self.read(img.rotate(g, expand=True), psm)
+            if nota(words) > nota(best) * OCR_GIRO_MEJORA and ocr_summary(words)[0] > conf:
+                best, giro, conf = words, g, ocr_summary(words)[0]
+        return best, giro
 
     def read(self, img, psm=3):
         """Devuelve lista de palabras: dict(text, conf, block, par, line, box)."""
@@ -1857,11 +1885,13 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         if scanned:
             if ocr.ready:
                 pix = page.get_pixmap(dpi=OCR_DPI, alpha=False)
-                words = ocr.read(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), psm=3)
+                words, giro = ocr.read_upright(
+                    Image.frombytes("RGB", (pix.width, pix.height), pix.samples), psm=3)
                 conf, doubt = ocr_summary(words)
                 ocr_stats["pages"].append((pno, conf, len(words)))
+                girada = f" Estaba escaneada girada: se ha leído girándola {giro}°." if giro else ""
                 lines += [f"> ⟨ocr · confianza {conf} %⟩ Página escaneada: texto leído por OCR, "
-                          f"puede contener errores. La imagen de la página es la referencia.", ""]
+                          f"puede contener errores. La imagen de la página es la referencia.{girada}", ""]
                 for para in ocr_lines(words):
                     lines += [join_lines(para.split("\n")), ""]
                 if doubt:
