@@ -1172,6 +1172,59 @@ def encode_best(img, original=None, original_ext=None):
     return data, ext, kind, fmt, img.size
 
 
+STEP_NUMBER = re.compile(r"\d{1,2}[a-z]?")   # numero de paso en la esquina de su recuadro: "7", "4a"
+STEP_MIN = 3                                   # recuadros numerados para que sea una hoja de pasos
+STEP_CORNER = 30.0                             # distancia maxima del numero a la esquina (pt)
+STEP_BOX_MIN = 60.0
+STEP_SIZE_RATIO = 0.88  # un subpaso (4a) puede ir algo mas pequeno que el numero de paso                            # lado minimo de un recuadro de paso (pt)
+
+
+def split_step_boxes(figs, drawings, text_blocks):
+    """Hoja de montaje: un dibujo grande con varios pasos, cada uno en un recuadro con su numero
+    en la esquina de arriba a la izquierda. Ademas de la vista general sale una figura por paso
+    (primero, para que se quede las etiquetas de su recuadro)."""
+    numbers = []
+    for b in text_blocks:
+        for ln in b["lines"]:
+            raw = "".join(s["text"] for s in ln["spans"]).strip()
+            if STEP_NUMBER.fullmatch(raw):
+                size = round(max(s["size"] for s in ln["spans"]), 1)
+                numbers.append((raw, pymupdf.Rect(ln["bbox"]), size))
+    if len(numbers) < STEP_MIN:
+        return figs
+    boxes = [pymupdf.Rect(d["rect"]) for d in drawings
+             if d["rect"].width >= STEP_BOX_MIN and d["rect"].height >= STEP_BOX_MIN]
+    steps, rest = [], []
+    for f in figs:
+        if f["kind"] != "vector" or f["background"]:
+            rest.append(f)
+            continue
+        area = f["rect"].get_area()
+        inner = [r for r in boxes if pymupdf.Rect(f["rect"].x0 - 2, f["rect"].y0 - 2, f["rect"].x1 + 2, f["rect"].y1 + 2).contains(r) and r.get_area() < area * 0.8]
+        found = {}
+        for raw, nr, size in numbers:
+            if not center_in(nr, f["rect"]):
+                continue
+            corner = [r for r in inner if center_in(nr, r)
+                      and abs(nr.x0 - r.x0) <= STEP_CORNER and abs(nr.y0 - r.y0) <= STEP_CORNER]
+            if corner:
+                box = min(corner, key=lambda r: r.get_area())
+                found.setdefault(tuple(round(v) for v in box), (raw, box, size))
+        # los numeros de paso tienen todos el mismo tamano (el mas repetido); un recuadro dentro
+        # de otro paso es un detalle de ese paso, no un paso
+        sizes = Counter(s for _, _, s in found.values())
+        main = sizes.most_common(1)[0][0] if sizes else None
+        cand = [(raw, box) for raw, box, s in found.values() if main and s >= STEP_SIZE_RATIO * main]
+        cand = [(raw, box) for raw, box in cand
+                if not any(o is not box and o.contains(box) for _, o in cand)]
+        if len(cand) >= STEP_MIN:
+            row = STEP_CORNER
+            for raw, box in sorted(cand, key=lambda x: (round(x[1].y0 / row), x[1].x0)):
+                steps.append(dict(f, rect=pymupdf.Rect(box), step=raw, labels=[], text_heavy=False))
+        rest.append(f)
+    return steps + rest
+
+
 def figure_image(doc, page, fig, dpi):
     """Devuelve (PIL.Image, bytes_originales|None, ext_original|None, origen)."""
     r = fig["rect"]
@@ -1731,6 +1784,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                         if callouts else page_drawings)
         figs = collect_figures(page, tables_rects, dpi, warnings, pno, fig_drawings,
                                skip_zones=[c["zone"] for c in callouts])
+        figs = split_step_boxes(figs, fig_drawings, text_blocks)
         # un fondo de pagina o un dibujo con mucho texto no se quedan el texto como etiquetas
         fig_label_zones = [f for f in figs if not f["background"] and not f["text_heavy"]]
         for f in figs:
@@ -2086,7 +2140,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                       "position": pos, "kind": f["kind"], "origin": origin, "px": None,
                       "image_type": None, "format": None, "bytes": None,
                       "section": section, "anchor_before": short(prev_text), "anchor_after": "",
-                      "labels": labels, "file": None, "md": f"pages/{pid}.md",
+                      "labels": labels, "file": None, "md": f"pages/{pid}.md", "step": f.get("step"),
                       "ocr_text": "", "ocr_conf": 0, "ocr_doubtful": [], "ocr_paragraphs": [],
                       "description": "", "repeated": False}
                 fu = pool.submit(figure_job, img, orig, oext, ocr, want, native)
@@ -2161,7 +2215,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 lab = (" · etiquetas: " + md_escape_text(" | ".join(x["labels"]))) if x["labels"] else ""
                 if x["ocr_text"] and not x["ocr_paragraphs"]:
                     lab += f" · ⟨ocr {x['ocr_conf']} %⟩: {md_escape_text(x['ocr_text'])}"
-                txt_lines += [f"![{x['id']}](../{x['file']})", f"*{x['id']} · {x['position']}{lab}*"]
+                step = f" · paso {x['step']}" if x.get("step") else ""
+                txt_lines += [f"![{x['id']}](../{x['file']})", f"*{x['id']} · {x['position']}{step}{lab}*"]
                 if x["ocr_paragraphs"]:
                     txt_lines += ["", f"> ⟨ocr · confianza {x['ocr_conf']} %⟩ Texto leído de la imagen {x['id']}:"]
                     for para in x["ocr_paragraphs"]:
