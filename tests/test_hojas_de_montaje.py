@@ -75,6 +75,13 @@ class HojasDeMontaje(Base):
         self.assertEqual(pasos, ["1", "2", "3", "4a", "4b"])
         self.assertValidacionLimpia(r)
 
+    def test_cantidad_en_la_esquina_no_es_numero_de_paso(self):
+        pg = hoja(4)
+        pg.texto(30 + 264 + 30, 60 + 18, "4x", size=18)   # cantidad de piezas junto al numero del paso 2
+        r = self.convertir([pg])
+        pasos = [f["step"] for f in self.figuras(r) if f.get("step")]
+        self.assertEqual(pasos, ["1", "2", "3", "4"])
+
     def test_dos_recuadros_no_son_una_hoja_de_montaje(self):
         r = self.convertir([hoja(2)])
         self.assertEqual([f for f in self.figuras(r) if f.get("step")], [])
