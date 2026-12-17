@@ -201,6 +201,21 @@ class AvisosEscritos(Base):
         self.assertNotIn("tablets", cal[0]["text"])
         self.assertValidacionLimpia(r)
 
+    def test_titulo_de_aviso_largo_en_el_mismo_bloque_que_su_texto(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "1.5 Safe use", size=13, negrita=True)
+        pg.texto(60, 140, "WARNING - Risk of serious damage to your health!", size=10, negrita=True)
+        pg.texto(60, 154, "Read the safety notes printed on the detergent box.")
+        pg.texto(60, 168, "Keep the detergent away from children.")
+        pg.texto(60, 220, "1.6 Cleaning", size=13, negrita=True)
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual(len(cal), 1)
+        self.assertIn("detergent box", cal[0]["text"])
+        self.assertIn("away from children", cal[0]["text"])
+        self.assertNotIn("Cleaning", cal[0]["text"])
+        self.assertValidacionLimpia(r)
+
     def test_frases_normales_no_son_avisos(self):
         r = self.convertir([pagina("Important to know: the lamp gets hot after ten minutes.",
                                    "Warning lights blink twice when the battery is low.",

@@ -625,7 +625,8 @@ def notice_title(b):
     if not m or m.group(1) == ":":
         return False
     words = len(re.findall(r"[^\W\d_]+", b["raw"]))
-    return (b["kind"] == "head" and m.group(1) in DASHES) or (words > 1 and short_alarm(b["raw"]))
+    dash_title = m.group(1) in DASHES and (b["kind"] == "head" or b["raw"].rstrip().endswith(("!", "！")))
+    return dash_title or (words > 1 and short_alarm(b["raw"]))
 
 
 def notice_spans(b):
