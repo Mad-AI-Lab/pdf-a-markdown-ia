@@ -623,7 +623,7 @@ def notice_start(raw, head):
 
 
 def short_alarm(raw):
-    """"ADVERTENCIA ¡Riesgo de lesiones!": palabra de aviso + nombre del riesgo, corto y con "!"."""
+    """"PELIGRO ¡Superficie caliente!": palabra de aviso + nombre del riesgo, corto y con "!"."""
     return n_words(raw) <= 6 and ends_bang(raw)
 
 
@@ -632,12 +632,12 @@ DASHES = "-‐‒–—―"
 NOTE_START = re.compile(r"[^\w]*(nota|notas|consejo|note|notes|tip|hinweis|tipp|remarque|conseil|"
                         r"suggerimento|dica|opmerking)\s*([:：]|$)", re.I)
 SECTION_HEAD = re.compile(r"^\s*\d+(\.\d+)*\.?\s+[^\W\d_]"         # "1.6 Uso seguro"
-                          r"|(?<=[^\W\d_])\d+(\.\d+)*\s+[^\W\d_a-zß-ÿ]")  # "…mel2 Evitar daños" (marca oculta)
+                          r"|(?<=[^\W\d_])\d+(\.\d+)*\s+[^\W\d_a-zß-ÿ]")  # "…xyz3 Montaje" (marca oculta pegada)
 
 
 def notice_title(b):
-    """Titulo de aviso con guion o que acaba en "!" ("ADVERTENCIA ‒ ¡Riesgo de descarga
-    eléctrica!", "ADVERTENCIA ¡Riesgo de lesiones!"): el aviso es lo que va debajo, a veces con
+    """Titulo de aviso con guion o que acaba en "!" ("PELIGRO ‒ ¡Superficie
+    caliente!", "PELIGRO ¡Superficie caliente!"): el aviso es lo que va debajo, a veces con
     subtitulos, hasta el siguiente aviso o apartado numerado."""
     m = FIRST_WORD_RE.match(b["raw"])
     if not m or m.group(2) == ":":
@@ -699,7 +699,7 @@ def find_written_notices(blocks, color_callouts):
         labels = b["fig"].get("labels") or [] if b["kind"] == "fig" else []
         w = notice_start(labels[0], True) if labels else None
         if w and not any(center_in(b["rect"], c["rect"]) for c in color_callouts):
-            # recuadro dibujado con el aviso dentro ("CUIDADO / No ajuste el sillin..."): su texto
+            # recuadro dibujado con el aviso dentro ("CUIDADO / No abra la tapa..."): su texto
             # queda como etiquetas de la figura, y la figura entera es el aviso
             b = dict(b, notice={"kind": "texto", "word": w, "meaning": w, "color": None})
             found.append(b["notice"])
@@ -736,7 +736,7 @@ def find_written_notices(blocks, color_callouts):
         if b["kind"] != "fig" and b.get("notice") and n_words(b["raw"]) == 1 and notice_word(b["raw"]) and free(nxt) \
                 and not SECTION_HEAD.search(nxt["raw"]):
             nxt["notice"] = b["notice"]
-            # "WARNING" / "¡Riesgo de lesiones!" (titulo) / explicacion: la explicacion tambien
+            # "WARNING" / "Hot surface!" (titulo) / explicacion: la explicacion tambien
             if nxt["kind"] == "head" and ends_bang(nxt["raw"]) and not SECTION_HEAD.search(nxt["raw"]) \
                     and i + 2 < len(out) and out[i + 2]["kind"] == "text" and free(out[i + 2]):
                 out[i + 2]["notice"] = b["notice"]
