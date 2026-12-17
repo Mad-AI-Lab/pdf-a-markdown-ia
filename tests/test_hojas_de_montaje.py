@@ -20,14 +20,20 @@ from test_avisos_y_orden import Base  # noqa: E402
 from test_dibujos_con_texto import dibujo, marco  # noqa: E402
 
 
-def hoja(pasos, ancho=260, alto=220, columnas=2, hueco=4, detalle=False):
+def hoja(pasos, ancho=260, alto=220, columnas=2, hueco=4, detalle=False, bajar=0, sub=False):
     """Recuadros casi pegados dentro de un marco comun, como las hojas de montaje reales."""
     pg = ps.Pagina(ancho=595, alto=842)
     filas = (pasos + columnas - 1) // columnas
     marco(pg, 24, 54, columnas * (ancho + hueco) + 8, filas * (alto + hueco) + 8)
     for k in range(pasos):
         x = 30 + (k % columnas) * (ancho + hueco)
-        y = 60 + (k // columnas) * (alto + hueco)
+        y = 60 + (k // columnas) * (alto + hueco) + (bajar if k == 0 else 0)
+        if sub and k == pasos - 1:  # ultimo paso partido en 4a (con marco) y 4b (sin marco)
+            marco(pg, x, y, ancho, alto // 2 - 4)
+            pg.texto(x + 4, y + 16, f"{k + 1}a", size=15)
+            pg.texto(x + 4, y + alto // 2 + 16, f"{k + 1}b", size=15)
+            dibujo(pg, x + 40, y + alto // 2 + 40, 25, 25)
+            continue
         marco(pg, x, y, ancho, alto)
         pg.texto(x + 4, y + 16, str(k + 1), size=16)
         dibujo(pg, x + 40, y + 40, 25, 25)
@@ -55,6 +61,18 @@ class HojasDeMontaje(Base):
         r = self.convertir([hoja(4, detalle=True)])
         pasos = [f["step"] for f in self.figuras(r) if f.get("step")]
         self.assertEqual(pasos, ["1", "2", "3", "4"])
+        self.assertValidacionLimpia(r)
+
+    def test_pasos_de_una_fila_salen_en_orden_aunque_no_esten_a_la_misma_altura(self):
+        r = self.convertir([hoja(4, bajar=2.5)])
+        pag = r.pagina(1)
+        self.assertLess(pag.index("paso 1"), pag.index("paso 2"))
+        self.assertLess(pag.index("paso 2"), pag.index("paso 3"))
+
+    def test_subpaso_sin_marco_propio_sale_debajo_del_anterior(self):
+        r = self.convertir([hoja(4, sub=True)])
+        pasos = [f["step"] for f in self.figuras(r) if f.get("step")]
+        self.assertEqual(pasos, ["1", "2", "3", "4a", "4b"])
         self.assertValidacionLimpia(r)
 
     def test_dos_recuadros_no_son_una_hoja_de_montaje(self):
