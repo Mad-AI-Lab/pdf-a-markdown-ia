@@ -148,7 +148,10 @@ BACKGROUND_RATIO = 0.85      # figura que cubre >85 % de la pagina = fondo
 TEXT_HEAVY_CHARS = 250       # un "dibujo" con tanto texto es un recuadro, no figura...
 MIN_DRAWING_ITEMS = 50       # ...salvo que tenga al menos tantos trazos: plano o paso con texto
 VECTOR_TEXT_ITEMS = 400      # trazos dentro de una tabla a partir de los cuales hay texto dibujado
-REPEAT_MIN_PAGES = 4        # imagen identica en >= N paginas (o 5 %) = decorativa
+REPEAT_MIN_PAGES = 4        # imagen identica en >= N paginas, en la mitad o mas y siempre en el mismo
+REPEAT_SAME_SPOT = 12.0     # sitio (+- puntos) = decorativa (logo, banda). Un dibujo de paso repetido en
+                            # cada idioma de un manual no lo es: se queda en sus paginas
+REPEAT_MARGIN = 0.12        # franja de cabecera/pie: repetida ahi en >= REPEAT_MIN_PAGES = decorativa
 TOC_MAX_REPEAT = 3           # titulos que se repiten mas (DANGER, NOTE...) no van al indice
 LABEL_GAP = 24             # pt alrededor de una figura donde buscar llamadas
 LABEL_MAX_CHARS = 15         # longitud maxima de una llamada/cota
@@ -2099,8 +2102,28 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         pool.shutdown(wait=True)
 
     # ------- imagenes decorativas repetidas (logos, bandas): una vez en el INDICE
-    rep_min = max(REPEAT_MIN_PAGES, round(npages * 0.05))
-    repeated_files = {f for f, ps in file_pages.items() if len(ps) >= rep_min}
+    rep_min = max(REPEAT_MIN_PAGES, (npages + 1) // 2)
+    spots = {}
+    for it in items:
+        if it["type"] == "figure" and it.get("file"):
+            spots.setdefault(it["file"], []).append(it["bbox"][:2])
+
+    def same_spot(pts):
+        return all(abs(x - pts[0][0]) <= REPEAT_SAME_SPOT and abs(y - pts[0][1]) <= REPEAT_SAME_SPOT
+                   for x, y in pts)
+
+    def in_margin(f):
+        """Siempre en la franja de arriba o de abajo de la pagina (cabecera, pie, banda)."""
+        for it in items:
+            if it["type"] == "figure" and it.get("file") == f:
+                h = doc[it["page"] - 1].rect.height
+                if not (it["bbox"][1] >= h * (1 - REPEAT_MARGIN) or it["bbox"][3] <= h * REPEAT_MARGIN):
+                    return False
+        return True
+
+    repeated_files = {f for f, ps in file_pages.items()
+                      if same_spot(spots[f]) and (len(ps) >= rep_min
+                                                  or (len(ps) >= REPEAT_MIN_PAGES and in_margin(f)))}
     for it in items:
         if it["type"] == "figure" and it["file"] in repeated_files and not it["labels"]:
             it["repeated"] = True
