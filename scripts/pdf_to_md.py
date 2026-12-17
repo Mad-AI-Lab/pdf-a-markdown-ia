@@ -696,6 +696,15 @@ def find_written_notices(blocks, color_callouts):
     Devuelve (bloques, avisos); cada bloque de un aviso lleva "notice"."""
     out, found = [], []
     for b in blocks:
+        labels = b["fig"].get("labels") or [] if b["kind"] == "fig" else []
+        w = notice_start(labels[0], True) if labels else None
+        if w and not any(center_in(b["rect"], c["rect"]) for c in color_callouts):
+            # recuadro dibujado con el aviso dentro ("CUIDADO / No ajuste el sillin..."): su texto
+            # queda como etiquetas de la figura, y la figura entera es el aviso
+            b = dict(b, notice={"kind": "texto", "word": w, "meaning": w, "color": None})
+            found.append(b["notice"])
+            out.append(b)
+            continue
         if b["kind"] not in ("text", "head") or any(center_in(b["rect"], c["rect"]) for c in color_callouts):
             out.append(b)
             continue
@@ -724,7 +733,7 @@ def find_written_notices(blocks, color_callouts):
     # palabra sola ("WARNING" en su linea o como titulo): el aviso sigue en el trozo siguiente
     for i, b in enumerate(out[:-1]):
         nxt = out[i + 1]
-        if b.get("notice") and n_words(b["raw"]) == 1 and notice_word(b["raw"]) and free(nxt) \
+        if b["kind"] != "fig" and b.get("notice") and n_words(b["raw"]) == 1 and notice_word(b["raw"]) and free(nxt) \
                 and not SECTION_HEAD.search(nxt["raw"]):
             nxt["notice"] = b["notice"]
             # "WARNING" / "¡Riesgo de lesiones!" (titulo) / explicacion: la explicacion tambien
@@ -733,7 +742,7 @@ def find_written_notices(blocks, color_callouts):
                 out[i + 2]["notice"] = b["notice"]
     # titulo con guion: sigue hasta el siguiente aviso, apartado numerado, nota o recuadro de color
     for i, b in enumerate(out):
-        if not (b.get("notice") and notice_title(b)):
+        if b["kind"] == "fig" or not (b.get("notice") and notice_title(b)):
             continue
         for j in range(i + 1, len(out)):
             nxt = out[j]
@@ -1855,8 +1864,9 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 idx = c["blocks"]
                 if not idx:
                     continue
-                c["text"] = " ".join(" ".join(blocks[i]["raw"] for i in idx
-                                              if blocks[i]["kind"] in ("text", "head")).split())
+                c["text"] = " ".join(" ".join(blocks[i]["raw"] if blocks[i]["kind"] in ("text", "head")
+                                              else " ".join(blocks[i]["fig"].get("labels") or [])
+                                              for i in idx if blocks[i]["kind"] in ("text", "head", "fig")).split())
                 starts.setdefault(idx[0], []).append(c)
                 ends.setdefault(idx[-1], []).append(c)
             marked = []

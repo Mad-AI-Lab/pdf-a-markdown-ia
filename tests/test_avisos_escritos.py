@@ -248,6 +248,33 @@ class AvisosEscritos(Base):
         for c in r.manifest["callouts"]:
             self.assertNotIn("flat floor", c["text"])
 
+    def test_aviso_dentro_de_un_recuadro_dibujado_junto_a_un_dibujo(self):
+        """El texto del aviso queda dentro de la figura (como etiquetas): tambien es un aviso."""
+        from test_dibujos_con_texto import dibujo, marco
+        pg = ps.Pagina()
+        pg.texto(60, 80, "Adjust the seat height with the knob.")
+        marco(pg, 60, 120, 400, 140)
+        dibujo(pg, 70, 130, 30, 30)
+        pg.texto(260, 160, "CAUTION", size=10, negrita=True)
+        pg.texto(260, 175, "Do not raise the seat above the")
+        pg.texto(260, 190, "STOP mark, it could be dangerous.")
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual([c["word"] for c in cal], ["CAUTION"])
+        self.assertIn("STOP mark, it could be dangerous.", cal[0]["text"])
+        self.assertRegex(r.pagina(1), r"\*⚠ p001-a1 · aviso escrito «CAUTION»\*\n+!\[p001-f1\]")
+        self.assertValidacionLimpia(r)
+
+    def test_figura_con_etiquetas_normales_no_es_aviso(self):
+        from test_dibujos_con_texto import dibujo, marco
+        pg = ps.Pagina()
+        marco(pg, 60, 120, 400, 140)
+        dibujo(pg, 70, 130, 30, 30)
+        pg.texto(260, 160, "Seat")
+        pg.texto(260, 175, "Warning lights on the screen")
+        r = self.convertir([pg])
+        self.assertEqual(r.manifest["callouts"], [])
+
     def test_frases_normales_no_son_avisos(self):
         r = self.convertir([pagina("Important to know: the lamp gets hot after ten minutes.",
                                    "Warning lights blink twice when the battery is low.",
