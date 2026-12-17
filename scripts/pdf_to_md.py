@@ -1175,26 +1175,26 @@ def encode_best(img, original=None, original_ext=None):
 STEP_NUMBER = re.compile(r"\d{1,2}[a-z]?")   # numero de paso en la esquina de su recuadro: "7", "4a"
 STEP_MIN = 3                                   # recuadros numerados para que sea una hoja de pasos
 STEP_CORNER = 30.0                             # distancia maxima del numero a la esquina (pt)
-STEP_BOX_MIN = 60.0
-STEP_SIZE_RATIO = 0.88  # un subpaso (4a) puede ir algo mas pequeno que el numero de paso                            # lado minimo de un recuadro de paso (pt)
+STEP_BOX_MIN = 60.0                            # lado minimo de un recuadro de paso (pt)
+STEP_SIZE_RATIO = 0.88                         # un subpaso (4a) puede ir algo mas pequeno que el numero de paso
 
 
 def sub_steps(cand, numbers, frame, main):
     """Subpaso sin recuadro propio (4b debajo de 4a): algunos PDF dibujan su marco a trozos.
     Ocupa desde su numero hasta el borde derecho del subpaso de encima y el fondo de la fila."""
-    out = []
+    acc = list(cand)
     for raw, nr, size in numbers:
         if (raw[-1].isdigit() or size < STEP_SIZE_RATIO * main or not center_in(nr, frame)
-                or any(center_in(nr, b) for _, b in cand + out)):
+                or any(center_in(nr, b) for _, b in acc)):
             continue
-        above = [b for r, b in cand + out if r[:-1] == raw[:-1] and r[-1].isalpha()
+        above = [b for r, b in acc if r[:-1] == raw[:-1] and r[-1].isalpha()
                  and abs(b.x0 - nr.x0) <= STEP_CORNER and b.y1 <= nr.y0]
         if not above:
             continue
         up = max(above, key=lambda b: b.y1)
         row = [b.y1 for _, b in cand if b.y0 <= up.y0 + STEP_CORNER and b.y1 > nr.y1]
-        out.append((raw, pymupdf.Rect(up.x0, nr.y0 - 2, up.x1, max(row) if row else up.y1 + (up.y1 - up.y0))))
-    return out
+        acc.append((raw, pymupdf.Rect(up.x0, nr.y0 - 2, up.x1, max(row) if row else 2 * up.y1 - up.y0)))
+    return acc
 
 
 def split_step_boxes(figs, drawings, text_blocks):
@@ -1210,45 +1210,47 @@ def split_step_boxes(figs, drawings, text_blocks):
                 numbers.append((raw, pymupdf.Rect(ln["bbox"]), size))
     if len(numbers) < STEP_MIN:
         return figs
-    boxes = [pymupdf.Rect(d["rect"]) for d in drawings
-             if d["rect"].width >= STEP_BOX_MIN and d["rect"].height >= STEP_BOX_MIN]
-    steps, rest = [], []
+    boxes = None
+    steps = []
     for f in figs:
         if f["kind"] != "vector" or f["background"]:
-            rest.append(f)
             continue
-        area = f["rect"].get_area()
-        inner = [r for r in boxes if pymupdf.Rect(f["rect"].x0 - 2, f["rect"].y0 - 2, f["rect"].x1 + 2, f["rect"].y1 + 2).contains(r) and r.get_area() < area * 0.8]
+        inside = [n for n in numbers if center_in(n[1], f["rect"])]
+        if len(inside) < STEP_MIN:
+            continue
+        if boxes is None:   # los dibujos solo se recorren si alguna figura puede ser hoja de pasos
+            boxes = [pymupdf.Rect(d["rect"]) for d in drawings
+                     if d["rect"].width >= STEP_BOX_MIN and d["rect"].height >= STEP_BOX_MIN]
+        zone = pymupdf.Rect(f["rect"].x0 - 2, f["rect"].y0 - 2, f["rect"].x1 + 2, f["rect"].y1 + 2)
+        limit = f["rect"].get_area() * 0.8
+        inner = [r for r in boxes if r.get_area() < limit and zone.contains(r)]
         found = {}
-        for raw, nr, size in numbers:
-            if not center_in(nr, f["rect"]):
-                continue
+        for raw, nr, size in inside:
             corner = [r for r in inner if center_in(nr, r)
                       and abs(nr.x0 - r.x0) <= STEP_CORNER and abs(nr.y0 - r.y0) <= STEP_CORNER]
             if corner:
                 box = min(corner, key=lambda r: r.get_area())
                 found.setdefault(tuple(round(v) for v in box), (raw, box, size))
+        if len(found) < STEP_MIN:
+            continue
         # los numeros de paso tienen todos el mismo tamano (el mas repetido); un recuadro dentro
         # de otro paso es un detalle de ese paso, no un paso
-        sizes = Counter(s for _, _, s in found.values())
-        main = sizes.most_common(1)[0][0] if sizes else None
-        cand = [(raw, box) for raw, box, s in found.values() if main and s >= STEP_SIZE_RATIO * main]
+        main = Counter(s for _, _, s in found.values()).most_common(1)[0][0]
+        cand = [(raw, box) for raw, box, s in found.values() if s >= STEP_SIZE_RATIO * main]
         cand = [(raw, box) for raw, box in cand
                 if not any(o is not box and o.contains(box) for _, o in cand)]
-        if len(cand) >= STEP_MIN:
-            cand += sub_steps(cand, numbers, f["rect"], main)
-            # los pasos de una misma fila empiezan a la misma altura (el orden de lectura los
-            # ordena por y: un punto de diferencia ponia el paso 2 antes que el 1)
-            cand.sort(key=lambda x: x[1].y0)
-            top = None
-            for raw, box in cand:
-                if top is None or box.y0 - top > STEP_CORNER:
-                    top = box.y0
-                box.y0 = top
-            for raw, box in sorted(cand, key=lambda x: (x[1].y0, x[1].x0)):
-                steps.append(dict(f, rect=pymupdf.Rect(box), step=raw, labels=[], text_heavy=False))
-        rest.append(f)
-    return steps + rest
+        if len(cand) < STEP_MIN:
+            continue
+        # los pasos de una misma fila empiezan a la misma altura (el orden de lectura los
+        # ordena por y: un punto de diferencia ponia el paso 2 antes que el 1)
+        rows, top = [], None
+        for raw, box in sorted(sub_steps(cand, numbers, f["rect"], main), key=lambda x: x[1].y0):
+            if top is None or box.y0 - top > STEP_CORNER:
+                top = box.y0
+            rows.append((raw, pymupdf.Rect(box.x0, top, box.x1, box.y1)))
+        for raw, box in sorted(rows, key=lambda x: (x[1].y0, x[1].x0)):
+            steps.append(dict(f, rect=box, step=raw, labels=[], text_heavy=False))
+    return steps + figs
 
 
 def figure_image(doc, page, fig, dpi):
