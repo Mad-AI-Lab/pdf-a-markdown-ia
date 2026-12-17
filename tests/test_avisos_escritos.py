@@ -110,6 +110,97 @@ class AvisosEscritos(Base):
         self.assertEqual(cal[0]["text"], "DANGER: Never put your fingers inside the grille.")
         self.assertValidacionLimpia(r)
 
+    def test_titulo_con_la_palabra_y_guion_es_aviso_e_incluye_su_texto(self):
+        """Estilo de algunos fabricantes: "WARNING – Risk of electric shock!" como titulo y
+        el texto del aviso debajo, a veces con un subtitulo, hasta el siguiente apartado."""
+        pg = ps.Pagina()
+        pg.texto(60, 100, "1.5 Safe installation", size=13, negrita=True)
+        pg.texto(60, 140, "WARNING \u2013 Risk of electric shock!", size=12, negrita=True)
+        pg.texto(60, 180, "Connect the heater only to an earthed socket.")
+        pg.texto(60, 220, "A damaged cable is dangerous.", size=12, negrita=True)
+        pg.texto(60, 260, "Never bend or squeeze the cable.")
+        pg.texto(60, 300, "1.6 Safe use", size=13, negrita=True)
+        pg.texto(60, 340, "Keep small children away from the heater.")
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual([c["word"] for c in cal], ["WARNING"])
+        self.assertIn("Risk of electric shock!", cal[0]["text"])
+        self.assertIn("earthed socket", cal[0]["text"])
+        self.assertIn("Never bend or squeeze the cable.", cal[0]["text"])
+        self.assertNotIn("Safe use", cal[0]["text"])
+        self.assertNotIn("children", cal[0]["text"])
+        self.assertValidacionLimpia(r)
+
+    def test_dos_titulos_de_aviso_seguidos_son_dos_avisos(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "WARNING - Risk of fire!", size=12, negrita=True)
+        pg.texto(60, 140, "Do not use extension cables.")
+        pg.texto(60, 180, "WARNING - Risk of injury!", size=12, negrita=True)
+        pg.texto(60, 220, "The heater is heavy: lift it with two people.")
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual(len(cal), 2)
+        self.assertIn("extension cables", cal[0]["text"])
+        self.assertNotIn("heavy", cal[0]["text"])
+        self.assertIn("lift it with two people", cal[1]["text"])
+        self.assertValidacionLimpia(r)
+
+    def test_palabra_sola_con_titulo_de_riesgo_debajo_incluye_la_explicacion(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "WARNING", size=12, negrita=True)
+        pg.texto(60, 140, "Risk of injury!", size=12, negrita=True)
+        pg.texto(60, 180, "The heater can tip over on a base.")
+        pg.texto(60, 240, "The heater has two heat levels.")
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual(len(cal), 1)
+        self.assertIn("Risk of injury!", cal[0]["text"])
+        self.assertIn("can tip over on a base", cal[0]["text"])
+        self.assertNotIn("two heat levels", cal[0]["text"])
+        self.assertValidacionLimpia(r)
+
+    def test_titulo_de_aviso_que_acaba_en_exclamacion_incluye_su_texto_hasta_el_capitulo(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "CAUTION Risk of burns!", size=12, negrita=True)
+        pg.texto(60, 140, "The glass door gets very hot.")
+        pg.texto(60, 180, "Do not touch the door while the oven is on.")
+        pg.texto(60, 220, "2 Avoid damage", size=13, negrita=True)
+        pg.texto(60, 260, "Do not sit on the open door.")
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual(len(cal), 1)
+        self.assertIn("Do not touch the door while the oven is on.", cal[0]["text"])
+        self.assertNotIn("Avoid damage", cal[0]["text"])
+        self.assertNotIn("sit on", cal[0]["text"])
+        self.assertValidacionLimpia(r)
+
+    def test_aviso_titulo_acaba_en_capitulo_con_marca_oculta_pegada_o_en_otro_aviso(self):
+        """Algunos PDF pegan texto oculto delante del titulo ("Avoid dmg x2 Avoid damage")."""
+        pg = ps.Pagina()
+        pg.texto(60, 100, "WARNING - Risk of poisoning!", size=12, negrita=True)
+        pg.texto(60, 140, "Do not use cleaners with solvents.")
+        pg.texto(60, 180, "Avoid dmg x2 Avoid damage", size=13, negrita=True)
+        pg.texto(60, 220, "Lift the lid with care.")
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual(len(cal), 1)
+        self.assertIn("solvents", cal[0]["text"])
+        self.assertNotIn("Avoid damage", cal[0]["text"])
+        self.assertNotIn("lid", cal[0]["text"])
+        self.assertValidacionLimpia(r)
+
+    def test_aviso_titulo_acaba_en_una_nota_o_consejo(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "WARNING - Risk of injury!", size=12, negrita=True)
+        pg.texto(60, 140, "Let the drum stop before you open the door.")
+        pg.texto(60, 180, "Tip: you can buy cleaning tablets in our shop.")
+        r = self.convertir([pg])
+        cal = r.manifest["callouts"]
+        self.assertEqual(len(cal), 1)
+        self.assertIn("drum stop", cal[0]["text"])
+        self.assertNotIn("tablets", cal[0]["text"])
+        self.assertValidacionLimpia(r)
+
     def test_frases_normales_no_son_avisos(self):
         r = self.convertir([pagina("Important to know: the lamp gets hot after ten minutes.",
                                    "Warning lights blink twice when the battery is low.",
