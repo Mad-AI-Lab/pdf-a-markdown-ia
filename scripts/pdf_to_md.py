@@ -618,7 +618,8 @@ def notice_start(raw, head):
     if not w or not head:
         return w
     nxt = FIRST_WORD_RE.match(raw).group(2)
-    return w if n_words(raw) == 1 or nxt in COLON_BANG or nxt in DASHES or short_alarm(raw) else None
+    dash = nxt in DASHES and w.lower() in LEVEL_WORDS      # "WARNINGS – Safety…" es una seccion
+    return w if n_words(raw) == 1 or nxt in COLON_BANG or dash or short_alarm(raw) else None
 
 
 def short_alarm(raw):
@@ -629,8 +630,9 @@ def short_alarm(raw):
 DASHES = "-‐‒–—―"
 # nota o consejo que va despues de un aviso: ya no es parte del aviso
 NOTE_START = re.compile(r"[^\w]*(nota|notas|consejo|note|notes|tip|hinweis|tipp|remarque|conseil|"
-                        r"suggerimento|dica|opmerking)\b\s*[:：]?", re.I)
-SECTION_HEAD = re.compile(r"(^\s*|\s|(?<=[^\W\d_]))\d+(\.\d+)*\.?\s+[^\W\d_]")  # "1.6 Uso seguro", "…mel2 Evitar daños"
+                        r"suggerimento|dica|opmerking)\s*([:：]|$)", re.I)
+SECTION_HEAD = re.compile(r"^\s*\d+(\.\d+)*\.?\s+[^\W\d_]"         # "1.6 Uso seguro"
+                          r"|(?<=[^\W\d_])\d+(\.\d+)*\s+[^\W\d_a-zß-ÿ]")  # "…mel2 Evitar daños" (marca oculta)
 
 
 def notice_title(b):
@@ -640,7 +642,7 @@ def notice_title(b):
     m = FIRST_WORD_RE.match(b["raw"])
     if not m or m.group(2) == ":":
         return False
-    if m.group(2) in DASHES and (b["kind"] == "head" or ends_bang(b["raw"])):
+    if m.group(2) in DASHES and m.group(1).lower() in LEVEL_WORDS and (b["kind"] == "head" or ends_bang(b["raw"])):
         return True
     return n_words(b["raw"]) > 1 and short_alarm(b["raw"])
 
@@ -722,10 +724,12 @@ def find_written_notices(blocks, color_callouts):
     # palabra sola ("WARNING" en su linea o como titulo): el aviso sigue en el trozo siguiente
     for i, b in enumerate(out[:-1]):
         nxt = out[i + 1]
-        if b.get("notice") and n_words(b["raw"]) == 1 and free(nxt):
+        if b.get("notice") and n_words(b["raw"]) == 1 and notice_word(b["raw"]) and free(nxt) \
+                and not SECTION_HEAD.search(nxt["raw"]):
             nxt["notice"] = b["notice"]
             # "WARNING" / "¡Riesgo de lesiones!" (titulo) / explicacion: la explicacion tambien
-            if nxt["kind"] == "head" and i + 2 < len(out) and out[i + 2]["kind"] == "text" and free(out[i + 2]):
+            if nxt["kind"] == "head" and ends_bang(nxt["raw"]) and not SECTION_HEAD.search(nxt["raw"]) \
+                    and i + 2 < len(out) and out[i + 2]["kind"] == "text" and free(out[i + 2]):
                 out[i + 2]["notice"] = b["notice"]
     # titulo con guion: sigue hasta el siguiente aviso, apartado numerado, nota o recuadro de color
     for i, b in enumerate(out):
@@ -2128,11 +2132,11 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         """Misma imagen, siempre en el mismo sitio, y en la mitad de las paginas o en la franja de
         cabecera/pie (logos, bandas). Un dibujo de paso repetido en cada idioma no lo es."""
         pts = spots[f]
-        if not all(abs(x - pts[0][0]) <= REPEAT_SAME_SPOT and abs(y - pts[0][1]) <= REPEAT_SAME_SPOT
-                   for x, y, _, _ in pts):
-            return False
-        in_margin = all(y0 >= h * (1 - REPEAT_MARGIN) or y1 <= h * REPEAT_MARGIN for _, y0, y1, h in pts)
-        return npag >= rep_min or (npag >= REPEAT_MIN_PAGES and in_margin)
+        if npag >= REPEAT_MIN_PAGES and all(y0 >= h * (1 - REPEAT_MARGIN) or y1 <= h * REPEAT_MARGIN
+                                            for _, y0, y1, h in pts):
+            return True     # cabecera/pie: el logo puede alternar izquierda y derecha
+        return npag >= rep_min and all(abs(x - pts[0][0]) <= REPEAT_SAME_SPOT and abs(y - pts[0][1]) <= REPEAT_SAME_SPOT
+                                       for x, y, _, _ in pts)
 
     repeated_files = {f for f, ps in file_pages.items() if decorative(f, len(ps))}
     for it in items:
