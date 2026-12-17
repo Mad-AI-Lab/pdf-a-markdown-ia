@@ -1179,6 +1179,24 @@ STEP_BOX_MIN = 60.0
 STEP_SIZE_RATIO = 0.88  # un subpaso (4a) puede ir algo mas pequeno que el numero de paso                            # lado minimo de un recuadro de paso (pt)
 
 
+def sub_steps(cand, numbers, frame, main):
+    """Subpaso sin recuadro propio (4b debajo de 4a): algunos PDF dibujan su marco a trozos.
+    Ocupa desde su numero hasta el borde derecho del subpaso de encima y el fondo de la fila."""
+    out = []
+    for raw, nr, size in numbers:
+        if (raw[-1].isdigit() or size < STEP_SIZE_RATIO * main or not center_in(nr, frame)
+                or any(center_in(nr, b) for _, b in cand + out)):
+            continue
+        above = [b for r, b in cand + out if r[:-1] == raw[:-1] and r[-1].isalpha()
+                 and abs(b.x0 - nr.x0) <= STEP_CORNER and b.y1 <= nr.y0]
+        if not above:
+            continue
+        up = max(above, key=lambda b: b.y1)
+        row = [b.y1 for _, b in cand if b.y0 <= up.y0 + STEP_CORNER and b.y1 > nr.y1]
+        out.append((raw, pymupdf.Rect(up.x0, nr.y0 - 2, up.x1, max(row) if row else up.y1 + (up.y1 - up.y0))))
+    return out
+
+
 def split_step_boxes(figs, drawings, text_blocks):
     """Hoja de montaje: un dibujo grande con varios pasos, cada uno en un recuadro con su numero
     en la esquina de arriba a la izquierda. Ademas de la vista general sale una figura por paso
@@ -1218,8 +1236,16 @@ def split_step_boxes(figs, drawings, text_blocks):
         cand = [(raw, box) for raw, box in cand
                 if not any(o is not box and o.contains(box) for _, o in cand)]
         if len(cand) >= STEP_MIN:
-            row = STEP_CORNER
-            for raw, box in sorted(cand, key=lambda x: (round(x[1].y0 / row), x[1].x0)):
+            cand += sub_steps(cand, numbers, f["rect"], main)
+            # los pasos de una misma fila empiezan a la misma altura (el orden de lectura los
+            # ordena por y: un punto de diferencia ponia el paso 2 antes que el 1)
+            cand.sort(key=lambda x: x[1].y0)
+            top = None
+            for raw, box in cand:
+                if top is None or box.y0 - top > STEP_CORNER:
+                    top = box.y0
+                box.y0 = top
+            for raw, box in sorted(cand, key=lambda x: (x[1].y0, x[1].x0)):
                 steps.append(dict(f, rect=pymupdf.Rect(box), step=raw, labels=[], text_heavy=False))
         rest.append(f)
     return steps + rest
