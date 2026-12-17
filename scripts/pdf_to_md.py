@@ -583,15 +583,29 @@ def is_callout_part(d, c):
     return bool(f) and len(f) == 3 and min(f) >= 0.75 and all(it[0] in ("re", "qu") for it in d.get("items") or [])
 
 
+WORD_RE = re.compile(r"[^\W\d_]+")                         # palabra (solo letras)
+FIRST_WORD_RE = re.compile(r"[^\w]*([^\W\d_]+)\s*(\S?)")   # primera palabra y el signo que la sigue
+BANGS = ("!", "！")
+COLON_BANG = (":", "!", "：")
+
+
+def n_words(raw):
+    return len(WORD_RE.findall(raw))
+
+
+def ends_bang(raw):
+    return raw.rstrip().endswith(BANGS)
+
+
 def notice_word(raw):
     """Palabra de aviso con la que empieza un parrafo ("WARNING:", "PELIGRO", "Caution!"), tal
     como la escribe el PDF, o None. Tiene que ir en mayusculas o seguida de ":" o "!": "Warning
     lights blink" o "Important to know" son frases normales."""
-    m = re.match(r"[^\w]*([^\W\d_]+)\s*(\S?)", raw)
+    m = FIRST_WORD_RE.match(raw)
     if not m or m.group(1).lower() not in NOTICE_WORDS:
         return None
     w = m.group(1)
-    return w if (w.isupper() and len(w) > 1) or m.group(2) in (":", "!", "：") else None
+    return w if (w.isupper() and len(w) > 1) or m.group(2) in COLON_BANG else None
 
 
 NOTICE_ITEM = re.compile(r"\s*(\d+(\.\d+)*[.)]?\s|[" + BULLETS + r"\-–]\s)")   # "2.1 ", "3) ", "• "
@@ -603,20 +617,19 @@ def notice_start(raw, head):
     w = notice_word(raw)
     if not w or not head:
         return w
-    alone = len(re.findall(r"[^\W\d_]+", raw)) == 1
-    nxt = re.match(r"[^\w]*[^\W\d_]+\s*(\S?)", raw).group(1)
-    return w if alone or nxt in (":", "!", "：") or nxt in DASHES or short_alarm(raw) else None
+    nxt = FIRST_WORD_RE.match(raw).group(2)
+    return w if n_words(raw) == 1 or nxt in COLON_BANG or nxt in DASHES or short_alarm(raw) else None
 
 
 def short_alarm(raw):
     """"ADVERTENCIA ¡Riesgo de lesiones!": palabra de aviso + nombre del riesgo, corto y con "!"."""
-    return len(re.findall(r"[^\W\d_]+", raw)) <= 6 and raw.rstrip().endswith(("!", "！"))
+    return n_words(raw) <= 6 and ends_bang(raw)
 
 
 DASHES = "-‐‒–—―"
 # nota o consejo que va despues de un aviso: ya no es parte del aviso
 NOTE_START = re.compile(r"[^\w]*(nota|notas|consejo|note|notes|tip|hinweis|tipp|remarque|conseil|"
-                        r"suggerimento|dica|opmerking|tip)\b\s*[:：]?", re.I)
+                        r"suggerimento|dica|opmerking)\b\s*[:：]?", re.I)
 SECTION_HEAD = re.compile(r"(^\s*|\s|(?<=[^\W\d_]))\d+(\.\d+)*\.?\s+[^\W\d_]")  # "1.6 Uso seguro", "…mel2 Evitar daños"
 
 
@@ -624,12 +637,12 @@ def notice_title(b):
     """Titulo de aviso con guion o que acaba en "!" ("ADVERTENCIA ‒ ¡Riesgo de descarga
     eléctrica!", "ADVERTENCIA ¡Riesgo de lesiones!"): el aviso es lo que va debajo, a veces con
     subtitulos, hasta el siguiente aviso o apartado numerado."""
-    m = re.match(r"[^\w]*[^\W\d_]+\s*(\S?)", b["raw"])
-    if not m or m.group(1) == ":":
+    m = FIRST_WORD_RE.match(b["raw"])
+    if not m or m.group(2) == ":":
         return False
-    words = len(re.findall(r"[^\W\d_]+", b["raw"]))
-    dash_title = m.group(1) in DASHES and (b["kind"] == "head" or b["raw"].rstrip().endswith(("!", "！")))
-    return dash_title or (words > 1 and short_alarm(b["raw"]))
+    if m.group(2) in DASHES and (b["kind"] == "head" or ends_bang(b["raw"])):
+        return True
+    return n_words(b["raw"]) > 1 and short_alarm(b["raw"])
 
 
 def notice_spans(b):
@@ -701,28 +714,29 @@ def find_written_notices(blocks, color_callouts):
                 nb["notice"] = {"kind": "texto", "word": w, "meaning": w, "color": None}
                 found.append(nb["notice"])
             out.append(nb)
+    def free(x):
+        """Trozo de texto que aun no es de ningun aviso ni esta dentro de un recuadro de color."""
+        return x["kind"] in ("text", "head") and not x.get("notice") \
+            and not any(center_in(x["rect"], c["rect"]) for c in color_callouts)
+
     # palabra sola ("WARNING" en su linea o como titulo): el aviso sigue en el trozo siguiente
     for i, b in enumerate(out[:-1]):
         nxt = out[i + 1]
-        if b.get("notice") and len(re.findall(r"[^\W\d_]+", b["raw"])) == 1 \
-                and nxt["kind"] in ("text", "head") and not nxt.get("notice") \
-                and not any(center_in(nxt["rect"], c["rect"]) for c in color_callouts):
+        if b.get("notice") and n_words(b["raw"]) == 1 and free(nxt):
             nxt["notice"] = b["notice"]
             # "WARNING" / "¡Riesgo de lesiones!" (titulo) / explicacion: la explicacion tambien
-            if nxt["kind"] == "head" and i + 2 < len(out) and out[i + 2]["kind"] == "text" \
-                    and not out[i + 2].get("notice") \
-                    and not any(center_in(out[i + 2]["rect"], c["rect"]) for c in color_callouts):
+            if nxt["kind"] == "head" and i + 2 < len(out) and out[i + 2]["kind"] == "text" and free(out[i + 2]):
                 out[i + 2]["notice"] = b["notice"]
-    # titulo con guion: sigue hasta el siguiente aviso, apartado numerado o recuadro de color
+    # titulo con guion: sigue hasta el siguiente aviso, apartado numerado, nota o recuadro de color
     for i, b in enumerate(out):
         if not (b.get("notice") and notice_title(b)):
             continue
-        for nxt in out[i + 1:]:
-            if nxt.get("notice") or nxt["kind"] not in ("text", "head") \
+        for j in range(i + 1, len(out)):
+            nxt = out[j]
+            if not free(nxt) \
                     or (nxt["kind"] == "head" and SECTION_HEAD.search(nxt["raw"])) \
                     or any(notice_start(x, True) for x in nxt.get("raws") or [nxt["raw"]]) \
-                    or NOTE_START.match(nxt["raw"]) \
-                    or any(center_in(nxt["rect"], c["rect"]) for c in color_callouts):
+                    or NOTE_START.match(nxt["raw"]):
                 break
             nxt["notice"] = b["notice"]
     for c in found:
@@ -2103,27 +2117,24 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
 
     # ------- imagenes decorativas repetidas (logos, bandas): una vez en el INDICE
     rep_min = max(REPEAT_MIN_PAGES, (npages + 1) // 2)
-    spots = {}
+    heights = [pg.rect.height for pg in doc]
+    spots = {}          # archivo -> [(x0, y0, y1, alto de su pagina)]
     for it in items:
         if it["type"] == "figure" and it.get("file"):
-            spots.setdefault(it["file"], []).append(it["bbox"][:2])
+            x0, y0, _, y1 = it["bbox"]
+            spots.setdefault(it["file"], []).append((x0, y0, y1, heights[it["page"] - 1]))
 
-    def same_spot(pts):
-        return all(abs(x - pts[0][0]) <= REPEAT_SAME_SPOT and abs(y - pts[0][1]) <= REPEAT_SAME_SPOT
-                   for x, y in pts)
+    def decorative(f, npag):
+        """Misma imagen, siempre en el mismo sitio, y en la mitad de las paginas o en la franja de
+        cabecera/pie (logos, bandas). Un dibujo de paso repetido en cada idioma no lo es."""
+        pts = spots[f]
+        if not all(abs(x - pts[0][0]) <= REPEAT_SAME_SPOT and abs(y - pts[0][1]) <= REPEAT_SAME_SPOT
+                   for x, y, _, _ in pts):
+            return False
+        in_margin = all(y0 >= h * (1 - REPEAT_MARGIN) or y1 <= h * REPEAT_MARGIN for _, y0, y1, h in pts)
+        return npag >= rep_min or (npag >= REPEAT_MIN_PAGES and in_margin)
 
-    def in_margin(f):
-        """Siempre en la franja de arriba o de abajo de la pagina (cabecera, pie, banda)."""
-        for it in items:
-            if it["type"] == "figure" and it.get("file") == f:
-                h = doc[it["page"] - 1].rect.height
-                if not (it["bbox"][1] >= h * (1 - REPEAT_MARGIN) or it["bbox"][3] <= h * REPEAT_MARGIN):
-                    return False
-        return True
-
-    repeated_files = {f for f, ps in file_pages.items()
-                      if same_spot(spots[f]) and (len(ps) >= rep_min
-                                                  or (len(ps) >= REPEAT_MIN_PAGES and in_margin(f)))}
+    repeated_files = {f for f, ps in file_pages.items() if decorative(f, len(ps))}
     for it in items:
         if it["type"] == "figure" and it["file"] in repeated_files and not it["labels"]:
             it["repeated"] = True
