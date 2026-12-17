@@ -60,6 +60,13 @@ class ImagenesRepetidas(Base):
         r = self.convertir(pags)
         self.assertEqual(self.visibles(r), [])
 
+    def test_logo_de_cabecera_que_alterna_izquierda_y_derecha_se_quita(self):
+        logo = dibujo(5)
+        pags = [pagina_de_texto(n, lambda pg, n=n: pg.imagen(40 if n % 2 else 450, 20, 100, 60, 100, 60, logo))
+                for n in range(1, 13)]
+        r = self.convertir(pags)
+        self.assertEqual(self.visibles(r), [])
+
     def test_imagen_en_muchas_paginas_pero_en_sitios_distintos_se_queda(self):
         icono = dibujo(3)
         pags = [pagina_de_texto(n, lambda pg, n=n: pg.imagen(60 + 30 * n, 200 + 40 * n, 100, 60, 100, 60, icono))

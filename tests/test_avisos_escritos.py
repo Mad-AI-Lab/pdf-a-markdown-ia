@@ -216,6 +216,38 @@ class AvisosEscritos(Base):
         self.assertNotIn("Cleaning", cal[0]["text"])
         self.assertValidacionLimpia(r)
 
+    def test_titulo_de_capitulo_en_plural_con_guion_no_es_aviso(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "WARNINGS - Safety instructions", size=13, negrita=True)
+        pg.texto(60, 140, "Read this chapter before you use the heater.")
+        r = self.convertir([pg])
+        self.assertEqual(r.manifest["callouts"], [])
+
+    def test_frase_que_empieza_por_tip_o_note_no_corta_el_aviso(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "WARNING - Risk of injury!", size=12, negrita=True)
+        pg.texto(60, 140, "Unplug the heater first.")
+        pg.texto(60, 180, "Tip the heater over only when it is cold.")
+        r = self.convertir([pg])
+        self.assertIn("only when it is cold", r.manifest["callouts"][0]["text"])
+
+    def test_subtitulo_con_un_numero_en_medio_no_corta_el_aviso(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "WARNING - Risk of injury!", size=12, negrita=True)
+        pg.texto(60, 140, "Lift with 2 people", size=12, negrita=True)
+        pg.texto(60, 180, "The heater weighs a lot.")
+        r = self.convertir([pg])
+        self.assertIn("weighs a lot", r.manifest["callouts"][0]["text"])
+
+    def test_palabra_sola_no_se_lleva_un_apartado_nuevo(self):
+        pg = ps.Pagina()
+        pg.texto(60, 100, "IMPORTANT", size=12, negrita=True)
+        pg.texto(60, 170, "2 Installation", size=13, negrita=True)
+        pg.texto(60, 240, "Place the heater on a flat floor.")
+        r = self.convertir([pg])
+        for c in r.manifest["callouts"]:
+            self.assertNotIn("flat floor", c["text"])
+
     def test_frases_normales_no_son_avisos(self):
         r = self.convertir([pagina("Important to know: the lamp gets hot after ten minutes.",
                                    "Warning lights blink twice when the battery is low.",
