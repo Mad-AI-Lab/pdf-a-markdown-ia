@@ -602,7 +602,30 @@ def notice_start(raw, head):
         return w
     alone = len(re.findall(r"[^\W\d_]+", raw)) == 1
     nxt = re.match(r"[^\w]*[^\W\d_]+\s*(\S?)", raw).group(1)
-    return w if alone or nxt in (":", "!", "：") else None
+    return w if alone or nxt in (":", "!", "：") or nxt in DASHES or short_alarm(raw) else None
+
+
+def short_alarm(raw):
+    """"ADVERTENCIA ¡Riesgo de lesiones!": palabra de aviso + nombre del riesgo, corto y con "!"."""
+    return len(re.findall(r"[^\W\d_]+", raw)) <= 6 and raw.rstrip().endswith(("!", "！"))
+
+
+DASHES = "-‐‒–—―"
+# nota o consejo que va despues de un aviso: ya no es parte del aviso
+NOTE_START = re.compile(r"[^\w]*(nota|notas|consejo|note|notes|tip|hinweis|tipp|remarque|conseil|"
+                        r"suggerimento|dica|opmerking|tip)\b\s*[:：]?", re.I)
+SECTION_HEAD = re.compile(r"(^\s*|\s|(?<=[^\W\d_]))\d+(\.\d+)*\.?\s+[^\W\d_]")  # "1.6 Uso seguro", "…mel2 Evitar daños"
+
+
+def notice_title(b):
+    """Titulo de aviso con guion o que acaba en "!" ("ADVERTENCIA ‒ ¡Riesgo de descarga
+    eléctrica!", "ADVERTENCIA ¡Riesgo de lesiones!"): el aviso es lo que va debajo, a veces con
+    subtitulos, hasta el siguiente aviso o apartado numerado."""
+    m = re.match(r"[^\w]*[^\W\d_]+\s*(\S?)", b["raw"])
+    if not m or m.group(1) == ":":
+        return False
+    words = len(re.findall(r"[^\W\d_]+", b["raw"]))
+    return (b["kind"] == "head" and m.group(1) in DASHES) or (words > 1 and short_alarm(b["raw"]))
 
 
 def notice_spans(b):
@@ -680,6 +703,23 @@ def find_written_notices(blocks, color_callouts):
         if b.get("notice") and len(re.findall(r"[^\W\d_]+", b["raw"])) == 1 \
                 and nxt["kind"] in ("text", "head") and not nxt.get("notice") \
                 and not any(center_in(nxt["rect"], c["rect"]) for c in color_callouts):
+            nxt["notice"] = b["notice"]
+            # "WARNING" / "¡Riesgo de lesiones!" (titulo) / explicacion: la explicacion tambien
+            if nxt["kind"] == "head" and i + 2 < len(out) and out[i + 2]["kind"] == "text" \
+                    and not out[i + 2].get("notice") \
+                    and not any(center_in(out[i + 2]["rect"], c["rect"]) for c in color_callouts):
+                out[i + 2]["notice"] = b["notice"]
+    # titulo con guion: sigue hasta el siguiente aviso, apartado numerado o recuadro de color
+    for i, b in enumerate(out):
+        if not (b.get("notice") and notice_title(b)):
+            continue
+        for nxt in out[i + 1:]:
+            if nxt.get("notice") or nxt["kind"] not in ("text", "head") \
+                    or (nxt["kind"] == "head" and SECTION_HEAD.search(nxt["raw"])) \
+                    or any(notice_start(x, True) for x in nxt.get("raws") or [nxt["raw"]]) \
+                    or NOTE_START.match(nxt["raw"]) \
+                    or any(center_in(nxt["rect"], c["rect"]) for c in color_callouts):
+                break
             nxt["notice"] = b["notice"]
     for c in found:
         parts = [b for b in out if b.get("notice") is c]
