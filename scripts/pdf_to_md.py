@@ -1172,7 +1172,7 @@ def encode_best(img, original=None, original_ext=None):
     return data, ext, kind, fmt, img.size
 
 
-STEP_NUMBER = re.compile(r"\d{1,2}[a-z]?")   # numero de paso en la esquina de su recuadro: "7", "4a"
+STEP_NUMBER = re.compile(r"\d{1,2}[a-wyz]?")   # numero de paso en la esquina de su recuadro: "7", "4a"
 STEP_MIN = 3                                   # recuadros numerados para que sea una hoja de pasos
 STEP_CORNER = 30.0                             # distancia maxima del numero a la esquina (pt)
 STEP_BOX_MIN = 60.0                            # lado minimo de un recuadro de paso (pt)
@@ -1211,9 +1211,9 @@ def split_step_boxes(figs, drawings, text_blocks):
     if len(numbers) < STEP_MIN:
         return figs
     boxes = None
-    steps = []
+    steps, split = [], set()
     for f in figs:
-        if f["kind"] != "vector" or f["background"]:
+        if f["kind"] != "vector":
             continue
         inside = [n for n in numbers if center_in(n[1], f["rect"])]
         if len(inside) < STEP_MIN:
@@ -1230,7 +1230,9 @@ def split_step_boxes(figs, drawings, text_blocks):
                       and abs(nr.x0 - r.x0) <= STEP_CORNER and abs(nr.y0 - r.y0) <= STEP_CORNER]
             if corner:
                 box = min(corner, key=lambda r: r.get_area())
-                found.setdefault(tuple(round(v) for v in box), (raw, box, size))
+                key = tuple(round(v) for v in box)
+                if key not in found or size > found[key][2]:   # en la esquina, el numero mas grande
+                    found[key] = (raw, box, size)
         if len(found) < STEP_MIN:
             continue
         # los numeros de paso tienen todos el mismo tamano (el mas repetido); un recuadro dentro
@@ -1249,8 +1251,10 @@ def split_step_boxes(figs, drawings, text_blocks):
                 top = box.y0
             rows.append((raw, pymupdf.Rect(box.x0, top, box.x1, box.y1)))
         for raw, box in sorted(rows, key=lambda x: (x[1].y0, x[1].x0)):
-            steps.append(dict(f, rect=box, step=raw, labels=[], text_heavy=False))
-    return steps + figs
+            steps.append(dict(f, rect=box, step=raw, labels=[], background=False, text_heavy=False))
+        split.add(id(f))
+    # la vista general ya no lleva OCR: su texto esta en los pasos
+    return steps + [dict(f, steps_split=True) if id(f) in split else f for f in figs]
 
 
 def figure_image(doc, page, fig, dpi):
@@ -2162,6 +2166,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 # OCR de la imagen: texto dentro de fotos/planos raster o dibujos sin texto nativo
                 want = (ocr.ready and not scanned and min(img.size) >= OCR_FIG_MIN_PX and not f["background"]
                         and not f["text_heavy"]       # su texto ya es texto nativo de la pagina
+                        and not f.get("steps_split")  # hoja de montaje: su texto ya esta en los pasos
                         and (f["kind"] == "raster" or ocr.mode == "todo" or not labels))
                 native = {w.lower() for x in labels for w in x.split()}
                 it = {"id": fid, "type": "figure", "page": pno, "bbox": rect_tuple(f["rect"]),
