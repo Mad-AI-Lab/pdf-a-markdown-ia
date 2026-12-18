@@ -984,7 +984,7 @@ class OCR:
                 return self.exe is not None   # esta instalado: si falta idioma, _setup ya lo dijo
             self.warnings.append(
                 "OCR no disponible: esta skill no instala programas por su cuenta. Instala "
-                "Tesseract (gratis) con `winget install -e --id UB-Mannheim.TesseractOCR` (Windows), `brew install tesseract` (macOS) o `sudo apt install tesseract-ocr` (Linux) y vuelve a convertir. "
+                "Tesseract (gratis) con `winget install -e --id UB-Mannheim.TesseractOCR` (Windows), `brew install tesseract` (macOS) o el paquete `tesseract-ocr` de tu sistema (Linux) y vuelve a convertir. "
                 "Mientras tanto esas zonas quedan solo como imagen.")
         return self.exe is not None
 

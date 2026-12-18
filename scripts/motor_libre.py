@@ -15,6 +15,7 @@ Coordenadas: como PyMuPDF, origen arriba-izquierda de la CropBox, en puntos, pag
 """
 from __future__ import annotations
 
+import importlib
 import io
 import math
 import re
@@ -27,7 +28,7 @@ PAQUETES = {"pdfplumber": "pdfplumber==0.11.10", "pypdfium2": "pypdfium2==5.15.2
 
 def _ensure(mod, pkg):
     try:
-        return __import__(mod)
+        return importlib.import_module(mod)
     except ImportError:
         raise SystemExit(f"Falta {pkg}. Esta skill no instala nada por su cuenta. Instalalo con:\n"
                          f"    python -m pip install \"{PAQUETES[pkg]}\"\n"
