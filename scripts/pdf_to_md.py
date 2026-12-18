@@ -158,7 +158,6 @@ TOC_MAX_REPEAT = 3           # titulos que se repiten mas (DANGER, NOTE...) no v
 LABEL_GAP = 24             # pt alrededor de una figura donde buscar llamadas
 LABEL_MAX_CHARS = 15         # longitud maxima de una llamada/cota
 INLINE_GAP = 8               # pt: una marca a menos de esto de una palabra de su linea es una vineta
-MIN_PLAN_LINES = 10          # rayas largas minimas de un plano hecho solo de rayas (no una cruz de imprenta)
 HIDDEN_GAP = 12              # pt: trozo sin marco tan cerca de un dibujo con marco = parte escondida
 PROSE_WORDS = 3              # palabras de una linea de texto corrido (no una llamada de dibujo)
 INLINE_TABLE_MAX_ROWS = 40  # tablas mayores solo se referencian en la pagina
@@ -823,7 +822,8 @@ def _is_frame(d):
     r, op, fill = d["rect"], _first_op(d), d.get("fill")
     if min(r.width, r.height) < MIN_VECTOR_SIDE or op not in ("re", "c"):
         return False
-    if op == "c" and not (len(d.get("items") or []) <= 5 and fill and min(fill) > 0.98):
+    if op == "c" and not (len(d.get("items") or []) <= 5 and fill and min(fill) > 0.98
+                          and abs(r.width - r.height) > 0.1 * max(r.width, r.height)):   # no un circulo
         return False
     return True
 
@@ -852,17 +852,27 @@ def _split_joined(page, drawings, r, words):
     frame_ids = {id(d) for d in framed_d}
     frames = [pymupdf.Rect(d["rect"]) for d in framed_d]
     # texto fuera de los marcos: un renglon corrido o una palabra de verdad
-    prose = _prose_lines(words, r) + [
-        pymupdf.Rect(w[:4]) for w in words if center_in(pymupdf.Rect(w[:4]), r)
-        and len(re.findall(r"[^\W\d_]", w[4])) >= 4
-        and not any(center_in(pymupdf.Rect(w[:4]), f) for f in frames)]
+    inside = [w for w in words if center_in(pymupdf.Rect(w[:4]), r)]
+    # cruz de registro de imprenta (dos rayas y un circulo pequeno) sobre el texto: no es un dibujo
+    longs = {tuple(round(v) for v in d["rect"]) for d in drawings
+             if center_in(pymupdf.Rect(d["rect"]), r) and _long_line(d)}
+    if inside and len(longs) < 3 and all(max(d["rect"].width, d["rect"].height) < MIN_VECTOR_SIDE
+                                          for d in solid):
+        return []
+    # texto fuera de los marcos: un renglon corrido, o con marcos, una palabra de verdad
+    prose = _prose_lines(words, r)
+    if frames:
+        prose += [pymupdf.Rect(w[:4]) for w in inside if len(re.findall(r"[^\W\d_]", w[4])) >= 4
+                  and not any(center_in(pymupdf.Rect(w[:4]), f) for f in frames)]
     if not prose:
         return [r]
     cut = []
     for d in solid:
         dr = pymupdf.Rect(d["rect"])
         over = [f for f in frames if not f.contains(dr) and not dr.contains(f)
-                and (id(d) not in frame_ids or f.get_area() > dr.get_area())   # un marco solo por otro mayor
+                # un marco solo por otro mayor; lo demas siempre a su marco: lo que sobresale, el PDF
+                # lo esconde (en estos manuales el trozo escondido puede ser mayor que el marco)
+                and (id(d) not in frame_ids or f.get_area() > dr.get_area())
                 and _grow(f, 3).intersects(dr)]
         if over:
             f = max(over, key=lambda f: (dr & f).get_area())
@@ -882,8 +892,7 @@ def _split_joined(page, drawings, r, words):
     if not parts:
         # solo rayas y marcas sueltas junto a un texto (una fila de leyenda): no es un dibujo.
         # Un plano hecho de rayas largas si lo es: se queda entero
-        longs = sum(1 for d in drawings if center_in(pymupdf.Rect(d["rect"]), r) and _long_line(d))
-        return [r] if longs >= MIN_PLAN_LINES and longs > len(solid) else []
+        return [r] if len(longs) >= 3 and len(longs) > len(solid) else []
     # marcas pequenas pegadas a un dibujo (numeros de llamada) siguen con el
     for c in groups:
         if max(c.width, c.height) < MIN_VECTOR_SIDE and not _inline_with_text(c, words):
