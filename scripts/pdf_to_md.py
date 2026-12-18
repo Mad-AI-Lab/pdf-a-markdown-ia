@@ -36,6 +36,7 @@ import json
 import os
 import re
 import shutil
+from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
@@ -1465,22 +1466,134 @@ def split_nested_tables(page, tables):
     return kept
 
 
+RULE_MAX_H = 1.5      # pt: una "raya" es un trazo casi sin alto
+RULE_MIN_W = 20       # pt: y con algo de largo
+RULE_MAX_SEGS = 5000  # mas rayas que esto en una pagina: es un plano, no una tabla
+RULE_SNAP = 2.0       # pt: dos rayas se tocan (union de columnas) si sus extremos estan a esta distancia
+RULE_TABLE_GAP = 250  # pt: rayas mas separadas que esto son de tablas distintas
+RULE_HIDDEN_GAP = 12  # pt: hueco vertical dentro de una celda que la parte en dos columnas
+
+
+def _cluster(items, tol, key=lambda v: v):
+    """Agrupa valores ya ordenados: uno entra en el grupo si esta a <= tol del ultimo."""
+    groups = []
+    for it in items:
+        if groups and key(it) - key(groups[-1][-1]) <= tol:
+            groups[-1].append(it)
+        else:
+            groups.append([it])
+    return groups
+
+
+def _hidden_column(ws):
+    """Una celda con dos columnas de texto sin raya entre ellas (etiqueta | valor de una ficha
+    tecnica): un hueco vertical que ninguna palabra cruza, con 2+ lineas a cada lado."""
+    ws = sorted(ws, key=lambda w: w[0])
+    right = [set() for _ in ws] + [set()]  # lineas de las palabras desde i hasta el final
+    for i in range(len(ws) - 1, -1, -1):
+        right[i] = right[i + 1] | {round(ws[i][3])}
+    edge, left = float("-inf"), set()
+    for i, w in enumerate(ws):
+        if i and w[0] - edge >= RULE_HIDDEN_GAP and len(left) >= 2 and len(right[i]) >= 2:
+            return True
+        edge = max(edge, w[2])
+        left.add(round(w[3]))
+    return False
+
+
+class _RuledTable:
+    """Tabla hecha con ruled_tables: misma forma que las de find_tables (bbox, rows[].cells, extract)."""
+    def __init__(self, bbox, grid):
+        self.bbox = bbox
+        self._grid = grid  # [[(bbox_celda, texto), ...], ...]
+        self.rows = [SimpleNamespace(cells=[c for c, _ in r]) for r in grid]
+        self.row_count, self.col_count = len(grid), len(grid[0])
+
+    def extract(self):
+        return [[t for _, t in r] for r in self._grid]
+
+
+def ruled_tables(page, page_words, taken=()):
+    """Tablas dibujadas solo con rayas horizontales (tabla de averias de muchos manuales).
+    No hay lineas verticales: cada raya va partida justo donde empieza la columna siguiente, y
+    esas UNIONES dan las columnas. Las rayas dan las filas; una celda de la izquierda puede abarcar
+    varias filas de la derecha (se queda en la primera). Un separador de pagina es una raya entera,
+    sin uniones: nunca forma tabla. Hacen falta 3 rayas (2 filas) y 2 filas con texto en 2 columnas.
+    Las celdas pueden tener parrafos largos: aqui no se aplica el limite de palabras por celda,
+    porque las uniones ya prueban que es una tabla."""
+    segs = [(r.x0, r.x1, (r.y0 + r.y1) / 2) for r in (d["rect"] for d in page.get_drawings())
+            if r.height <= RULE_MAX_H and r.width >= RULE_MIN_W]
+    if not 3 <= len(segs) <= RULE_MAX_SEGS:
+        return []
+    # uniones: una raya acaba donde empieza otra a la misma altura (por altura, no todos los pares)
+    joints = []
+    for fila in _cluster(sorted(segs, key=lambda s: s[2]), 1, key=lambda s: s[2]):
+        starts = sorted(s[0] for s in fila)
+        for s in fila:
+            k = bisect.bisect_left(starts, s[1] - RULE_SNAP)
+            if k < len(starts) and starts[k] <= s[1] + RULE_SNAP:
+                joints.append((s[1] + starts[k]) / 2)
+    cuts = [sum(c) / len(c) for c in _cluster(sorted(joints), RULE_SNAP) if len(c) >= 2]
+    if not cuts:
+        return []
+    near = lambda v: any(abs(v - c) <= RULE_SNAP for c in cuts)
+    segs = sorted((s for s in segs if near(s[0]) or near(s[1])), key=lambda s: s[2])
+    taken = [pymupdf.Rect(t.bbox) for t in taken]
+    out = []
+    for g in _cluster(segs, RULE_TABLE_GAP, key=lambda s: s[2]):
+        ys = [y[0] for y in _cluster([s[2] for s in g], 1)]
+        x0, x1 = min(s[0] for s in g), max(s[1] for s in g)
+        cols = [x0] + [c for c in cuts if x0 + RULE_SNAP < c < x1 - RULE_SNAP] + [x1]
+        if len(ys) < 3 or len(cols) < 3:
+            continue
+        bbox = (x0, ys[0], x1, ys[-1])
+        if any(overlap_ratio(pymupdf.Rect(bbox), t) > 0.1 for t in taken):
+            continue
+        grid = []
+        for ya, yb in zip(ys, ys[1:]):
+            band = sorted((w for w in page_words if ya <= (w[1] + w[3]) / 2 <= yb),
+                          key=lambda w: (round(w[3]), w[0]))
+            row = []
+            for ca, cb in zip(cols, cols[1:]):
+                ws = [w for w in band if ca <= (w[0] + w[2]) / 2 <= cb]
+                if _hidden_column(ws):
+                    break
+                lines = _cluster(ws, 2, key=lambda w: w[3])
+                row.append(((ca, ya, cb, yb), "\n".join(" ".join(w[4] for w in l) for l in lines)))
+            else:
+                grid.append(row)
+                continue
+            break
+        else:
+            # En la duda, no es tabla y sale como texto (como antes): columnas escondidas en una
+            # celda (arriba) o rejilla casi vacia (plano con cotas). Hace falta texto en la mitad de
+            # las celdas, en cada columna en 2+ filas, y 2+ filas con texto en 2+ columnas.
+            filled = [[bool(t) for _, t in r] for r in grid]
+            if (sum(map(sum, filled)) * 2 >= len(grid) * len(grid[0])
+                    and all(sum(r[c] for r in filled) >= 2 for c in range(len(grid[0])))
+                    and sum(1 for r in filled if sum(r) >= 2) >= 2):
+                t = _RuledTable(bbox, grid)
+                out.append(t)
+                taken.append(pymupdf.Rect(bbox))
+    return out
+
+
 def find_tables_best(page, page_words=None):
     """Detecta tablas con la rejilla normal y con una fina; para cada tabla se
     queda con la version que separa mas celdas (evita filas fusionadas, que
     mezclan p. ej. la cantidad de una pieza con la de otra).
     Devuelve [(tabla, filas)]: las filas ya leidas no se vuelven a leer."""
     base = [t for t in page.find_tables().tables if t.row_count >= 2 and t.col_count >= 2]
+    if page_words is None:
+        page_words = page.get_text("words")
     if not base:
-        return []
+        return [(t, t.extract()) for t in ruled_tables(page, page_words)]
     base = split_nested_tables(page, base)
     try:
         fine = [t for t in page.find_tables(snap_tolerance=1, join_tolerance=1).tables
                 if t.row_count >= 2 and t.col_count >= 2]
     except Exception:
         fine = []
-    if page_words is None:
-        page_words = page.get_text("words")
     out = []
     for t in base:
         r = pymupdf.Rect(t.bbox)
@@ -1493,6 +1606,7 @@ def find_tables_best(page, page_words=None):
                     best = cand
         tab, rows, _ = best
         out.append((tab, rows if rows is not None else tab.extract()))
+    out += [(t, t.extract()) for t in ruled_tables(page, page_words, [t for t, _ in out])]
     return out
 
 
