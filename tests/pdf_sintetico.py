@@ -21,6 +21,7 @@ class Pagina:
         self.ancho, self.alto, self.giro = ancho, alto, giro
         self.ops: list[bytes] = []
         self.imagenes: list[tuple[int, int, bytes]] = []
+        self.grupos: list[tuple[float, float, float, float, int]] = []
 
     def texto(self, x, base, s, size=10, negrita=False, tw=0.0, color=(0, 0, 0)):
         """`base` = linea base medida desde arriba. `tw` = espacio extra entre palabras
@@ -54,6 +55,16 @@ class Pagina:
         self.ops.append(b"q %g 0 0 %g %g %g cm /Im%d Do Q" % (w, h, x, self.alto - y - h, n))
 
 
+    def imagen_en_grupo(self, x, y, escala, dx, dy, lado, ancho_px, alto_px, pixeles_rgb: bytes):
+        """Imagen dentro de un grupo (form XObject) movido a (x, y) y ampliado `escala` veces;
+        dentro del grupo la imagen esta en (dx, dy) y mide `lado`. Asi vienen algunos QR."""
+        self.imagenes.append((ancho_px, alto_px, pixeles_rgb))
+        n_img = len(self.imagenes)
+        self.grupos.append((escala, dx, dy, lado, n_img))
+        alto_grupo = (dy + lado) * escala
+        self.ops.append(b"q 1 0 0 1 %g %g cm /Fm%d Do Q" % (x, self.alto - y - alto_grupo, len(self.grupos)))
+
+
 def triangulo_px(lado, color, fondo=(255, 255, 255)):
     """Imagen RGB cuadrada con un triangulo relleno (icono de aviso)."""
     out = bytearray()
@@ -78,10 +89,19 @@ def guardar(paginas: list[Pagina], ruta: Path) -> Path:
     kids = []
     for pg in paginas:
         xobj = b""
+        ids = {}
         for k, (w, h, px) in enumerate(pg.imagenes, start=1):
             io = nuevo(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB "
                        b"/BitsPerComponent 8 /Length %d >>\nstream\n" % (w, h, len(px)) + px + b"\nendstream")
             xobj += b"/Im%d %d 0 R " % (k, io)
+            ids[k] = io
+        for k, (esc, dx, dy, lado, n_img) in enumerate(pg.grupos, start=1):
+            dentro = b"q %g 0 0 %g %g %g cm /Im%d Do Q" % (lado, lado, dx, dy, n_img)
+            fm = nuevo(b"<< /Type /XObject /Subtype /Form /BBox [0 0 %g %g] /Matrix [%g 0 0 %g 0 0] "
+                       b"/Resources << /XObject << /Im%d %d 0 R >> >> /Length %d >>\nstream\n"
+                       % (dx + lado, dy + lado, esc, esc, n_img, ids[n_img], len(dentro))
+                       + dentro + b"\nendstream")
+            xobj += b"/Fm%d %d 0 R " % (k, fm)
         flujo = b"\n".join(pg.ops)
         c = nuevo(b"<< /Length %d >>\nstream\n" % len(flujo) + flujo + b"\nendstream")
         recursos = b"<< /Font << /F1 %d 0 R /F2 %d 0 R >>" % (f1, f2)
