@@ -14,4 +14,4 @@ pillow==13.0.0        # MIT-CMU
 # OCR (optional, free): Tesseract (Apache-2.0) is not installed with pip.
 #   Windows: winget install -e --id UB-Mannheim.TesseractOCR
 #   macOS:   brew install tesseract
-#   Linux:   sudo apt install tesseract-ocr
+#   Linux:   package tesseract-ocr (apt, dnf, pacman...)
