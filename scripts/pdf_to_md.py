@@ -1471,6 +1471,7 @@ RULE_MIN_W = 20       # pt: y con algo de largo
 RULE_MAX_SEGS = 5000  # mas rayas que esto en una pagina: es un plano, no una tabla
 RULE_SNAP = 2.0       # pt: dos rayas se tocan (union de columnas) si sus extremos estan a esta distancia
 RULE_TABLE_GAP = 250  # pt: rayas mas separadas que esto son de tablas distintas
+RULE_PLAN_STROKE = 15 # pt: trazo de un plano (contorno, cota); las vinetas, flechas e iconos son menores
 RULE_HIDDEN_GAP = 12  # pt: hueco vertical dentro de una celda que la parte en dos columnas
 
 
@@ -1487,17 +1488,19 @@ def _cluster(items, tol, key=lambda v: v):
 
 def _hidden_column(ws):
     """Una celda con dos columnas de texto sin raya entre ellas (etiqueta | valor de una ficha
-    tecnica): un hueco vertical que ninguna palabra cruza, con 2+ lineas a cada lado."""
+    tecnica): un hueco vertical que ninguna palabra cruza, con 2+ lineas a cada lado. No cuenta si
+    a la izquierda solo hay marcadores cortos («1.», «•»): es una lista con sangria."""
     ws = sorted(ws, key=lambda w: w[0])
     right = [set() for _ in ws] + [set()]  # lineas de las palabras desde i hasta el final
     for i in range(len(ws) - 1, -1, -1):
         right[i] = right[i + 1] | {round(ws[i][3])}
-    edge, left = float("-inf"), set()
+    edge, left, texto = float("-inf"), set(), False
     for i, w in enumerate(ws):
-        if i and w[0] - edge >= RULE_HIDDEN_GAP and len(left) >= 2 and len(right[i]) >= 2:
+        if (i and texto and w[0] - edge >= RULE_HIDDEN_GAP and len(left) >= 2 and len(right[i]) >= 2):
             return True
         edge = max(edge, w[2])
         left.add(round(w[3]))
+        texto = texto or len(w[4]) > 3
     return False
 
 
@@ -1513,69 +1516,129 @@ class _RuledTable:
         return [[t for _, t in r] for r in self._grid]
 
 
+def _rule_segments(page):
+    """Rayas horizontales (x0, x1, y). Un trazado puede llevar varias lineas: se toman una a una."""
+    segs = []
+    for d in page.get_drawings():
+        parts = []
+        for it in d.get("items") or ():
+            if it[0] == "l" and len(it) >= 3:
+                (a, b) = it[1], it[2]
+                parts.append((min(a.x, b.x), max(a.x, b.x), min(a.y, b.y), max(a.y, b.y)))
+            elif it[0] == "re" and len(it) >= 2:
+                q = it[1]
+                parts.append((q.x0, q.x1, q.y0, q.y1))
+        if not parts:
+            r = d["rect"]
+            parts = [(r.x0, r.x1, r.y0, r.y1)]
+        segs += [(x0, x1, (y0 + y1) / 2) for x0, x1, y0, y1 in parts
+                 if y1 - y0 <= RULE_MAX_H and x1 - x0 >= RULE_MIN_W]
+    return segs
+
+
+def _joints(fila):
+    """x donde una raya acaba y otra empieza a la misma altura."""
+    starts = sorted(s[0] for s in fila)
+    out = []
+    for s in fila:
+        k = bisect.bisect_left(starts, s[1] - RULE_SNAP)
+        if k < len(starts) and starts[k] <= s[1] + RULE_SNAP:
+            out.append((s[1] + starts[k]) / 2)
+    return out
+
+
+def _cell_text(ws):
+    lines = _cluster(sorted(ws, key=lambda w: w[3]), 2, key=lambda w: w[3])
+    return "\n".join(" ".join(w[4] for w in sorted(l, key=lambda w: w[0])) for l in lines)
+
+
 def ruled_tables(page, page_words, taken=()):
     """Tablas dibujadas solo con rayas horizontales (tabla de averias de muchos manuales).
     No hay lineas verticales: cada raya va partida justo donde empieza la columna siguiente, y
-    esas UNIONES dan las columnas. Las rayas dan las filas; una celda de la izquierda puede abarcar
-    varias filas de la derecha (se queda en la primera). Un separador de pagina es una raya entera,
-    sin uniones: nunca forma tabla. Hacen falta 3 rayas (2 filas) y 2 filas con texto en 2 columnas.
-    Las celdas pueden tener parrafos largos: aqui no se aplica el limite de palabras por celda,
-    porque las uniones ya prueban que es una tabla."""
-    segs = [(r.x0, r.x1, (r.y0 + r.y1) / 2) for r in (d["rect"] for d in page.get_drawings())
-            if r.height <= RULE_MAX_H and r.width >= RULE_MIN_W]
+    esas UNIONES dan las columnas. Las rayas dan las filas; las rayas enteras de arriba y abajo
+    tambien cuentan. Cada columna usa solo las rayas que la cruzan: una celda de la izquierda
+    que abarca varias filas de la derecha va entera a su primera fila (aunque este centrada).
+    Un separador de pagina es una raya entera, sin uniones: nunca forma tabla. Una franja con
+    texto que cruza una columna (un parrafo entre dos tablas) corta la tabla en dos.
+    Hacen falta 3 rayas (2 filas) y 2 filas con texto en 2 columnas. Las celdas pueden tener
+    parrafos largos: aqui no se aplica el limite de palabras por celda, porque las uniones ya
+    prueban que es una tabla."""
+    segs = _rule_segments(page)
     if not 3 <= len(segs) <= RULE_MAX_SEGS:
         return []
-    # uniones: una raya acaba donde empieza otra a la misma altura (por altura, no todos los pares)
-    joints = []
-    for fila in _cluster(sorted(segs, key=lambda s: s[2]), 1, key=lambda s: s[2]):
-        starts = sorted(s[0] for s in fila)
-        for s in fila:
-            k = bisect.bisect_left(starts, s[1] - RULE_SNAP)
-            if k < len(starts) and starts[k] <= s[1] + RULE_SNAP:
-                joints.append((s[1] + starts[k]) / 2)
-    cuts = [sum(c) / len(c) for c in _cluster(sorted(joints), RULE_SNAP) if len(c) >= 2]
-    if not cuts:
-        return []
-    near = lambda v: any(abs(v - c) <= RULE_SNAP for c in cuts)
-    segs = sorted((s for s in segs if near(s[0]) or near(s[1])), key=lambda s: s[2])
     taken = [pymupdf.Rect(t.bbox) for t in taken]
+    near = lambda v, cs: any(abs(v - c) <= RULE_SNAP for c in cs)
     out = []
-    for g in _cluster(segs, RULE_TABLE_GAP, key=lambda s: s[2]):
-        ys = [y[0] for y in _cluster([s[2] for s in g], 1)]
-        x0, x1 = min(s[0] for s in g), max(s[1] for s in g)
-        cols = [x0] + [c for c in cuts if x0 + RULE_SNAP < c < x1 - RULE_SNAP] + [x1]
-        if len(ys) < 3 or len(cols) < 3:
+    for g in _cluster(sorted(segs, key=lambda s: s[2]), RULE_TABLE_GAP, key=lambda s: s[2]):
+        filas = _cluster(g, 1, key=lambda s: s[2])
+        cuts = [sum(c) / len(c) for c in _cluster(sorted(x for f in filas for x in _joints(f)), RULE_SNAP)
+                if len(c) >= 2]
+        touch = [s for s in g if near(s[0], cuts) or near(s[1], cuts)]
+        if not touch:
             continue
-        bbox = (x0, ys[0], x1, ys[-1])
-        if any(overlap_ratio(pymupdf.Rect(bbox), t) > 0.1 for t in taken):
-            continue
-        grid = []
+        x0, x1 = min(s[0] for s in touch), max(s[1] for s in touch)
+        keep = [s for s in g if s in touch or (s[0] <= x0 + RULE_SNAP and s[1] >= x1 - RULE_SNAP)]
+        ys = [f[0][2] for f in _cluster(keep, 1, key=lambda s: s[2])]
+        inner = [c for c in cuts if x0 + RULE_SNAP < c < x1 - RULE_SNAP]
+        words = [w for w in page_words if x0 <= (w[0] + w[2]) / 2 <= x1 and ys[0] <= (w[1] + w[3]) / 2 <= ys[-1]]
+        # una franja con texto que cruza un corte no es fila de tabla: corta la tabla ahi
+        runs, cur = [], [ys[0]]
         for ya, yb in zip(ys, ys[1:]):
-            band = sorted((w for w in page_words if ya <= (w[1] + w[3]) / 2 <= yb),
-                          key=lambda w: (round(w[3]), w[0]))
-            row = []
-            for ca, cb in zip(cols, cols[1:]):
-                ws = [w for w in band if ca <= (w[0] + w[2]) / 2 <= cb]
-                if _hidden_column(ws):
-                    break
-                lines = _cluster(ws, 2, key=lambda w: w[3])
-                row.append(((ca, ya, cb, yb), "\n".join(" ".join(w[4] for w in l) for l in lines)))
+            if any(w[0] < c - RULE_SNAP and w[2] > c + RULE_SNAP for c in inner
+                   for w in words if ya <= (w[1] + w[3]) / 2 <= yb):
+                runs.append(cur)
+                cur = [yb]
             else:
-                grid.append(row)
+                cur.append(yb)
+        runs.append(cur)
+        for ry in runs:
+            t = _ruled_grid(ry, keep, inner, x0, x1, words)
+            # dentro de un plano (lineas de cota partidas y cifras) hay muchos mas trazos grandes que rayas
+            bx0, by0, bx1, by1 = t.bbox if t else (0, 0, 0, 0)
+            if t and sum(1 for d in page.get_drawings() if d["rect"].height > RULE_MAX_H
+                         and max(d["rect"].width, d["rect"].height) > RULE_PLAN_STROKE
+                         and bx0 <= (d["rect"].x0 + d["rect"].x1) / 2 <= bx1
+                         and by0 <= (d["rect"].y0 + d["rect"].y1) / 2 <= by1) > max(10, len(ry)):
                 continue
-            break
-        else:
-            # En la duda, no es tabla y sale como texto (como antes): columnas escondidas en una
-            # celda (arriba) o rejilla casi vacia (plano con cotas). Hace falta texto en la mitad de
-            # las celdas, en cada columna en 2+ filas, y 2+ filas con texto en 2+ columnas.
-            filled = [[bool(t) for _, t in r] for r in grid]
-            if (sum(map(sum, filled)) * 2 >= len(grid) * len(grid[0])
-                    and all(sum(r[c] for r in filled) >= 2 for c in range(len(grid[0])))
-                    and sum(1 for r in filled if sum(r) >= 2) >= 2):
-                t = _RuledTable(bbox, grid)
+            if t and not any(overlap_ratio(pymupdf.Rect(t.bbox), k) > 0.1 or overlap_ratio(k, pymupdf.Rect(t.bbox)) > 0.1
+                             for k in taken):
                 out.append(t)
-                taken.append(pymupdf.Rect(bbox))
+                taken.append(pymupdf.Rect(t.bbox))
     return out
+
+
+def _ruled_grid(ys, keep, inner, x0, x1, words):
+    """Rejilla de una tabla de rayas (ver ruled_tables), o None si en la duda no es tabla."""
+    if len(ys) < 3:
+        return None
+    # columnas: solo los cortes que de verdad parten rayas de esta tabla
+    rayas = [s for s in keep if ys[0] - 1 <= s[2] <= ys[-1] + 1]
+    cols = [x0] + [c for c in inner if sum(1 for s in rayas if abs(s[1] - c) <= RULE_SNAP) >= 2] + [x1]
+    if len(cols) < 3:
+        return None
+    grid = [[[(ca, ya, cb, yb), []] for ca, cb in zip(cols, cols[1:])] for ya, yb in zip(ys, ys[1:])]
+    for ci, (ca, cb) in enumerate(zip(cols, cols[1:])):
+        # filas de esta columna: las rayas que la cruzan; cada palabra va a la primera fila de su celda
+        propias = [i for i, y in enumerate(ys) if any(abs(s[2] - y) <= 1 and s[0] <= ca + RULE_SNAP
+                                                     and s[1] >= cb - RULE_SNAP for s in rayas)]
+        for w in words:
+            cy = (w[1] + w[3]) / 2
+            if ca <= (w[0] + w[2]) / 2 <= cb and ys[0] <= cy <= ys[-1]:
+                k = max((i for i in propias if ys[i] <= cy), default=None)
+                if k is not None and k < len(grid):
+                    grid[k][ci][1].append(w)
+    if any(_hidden_column(ws) for r in grid for _, ws in r):
+        return None
+    grid = [[(bb, _cell_text(ws)) for bb, ws in r] for r in grid]
+    # En la duda, no es tabla y sale como texto (como antes): rejilla casi vacia (plano con cotas).
+    # Hace falta texto en la mitad de las celdas, en cada columna en 2+ filas, y 2+ filas con
+    # texto en 2+ columnas.
+    filled = [[bool(t) for _, t in r] for r in grid]
+    if (sum(map(sum, filled)) * 2 < len(grid) * len(grid[0])
+            or any(sum(r[c] for r in filled) < 2 for c in range(len(grid[0])))
+            or sum(1 for r in filled if sum(r) >= 2) < 2):
+        return None
+    return _RuledTable((x0, ys[0], x1, ys[-1]), grid)
 
 
 def find_tables_best(page, page_words=None):
