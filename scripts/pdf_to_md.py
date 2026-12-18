@@ -33,6 +33,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -156,6 +157,8 @@ REPEAT_MARGIN = 0.12        # franja de cabecera/pie: repetida ahi en >= REPEAT_
 TOC_MAX_REPEAT = 3           # titulos que se repiten mas (DANGER, NOTE...) no van al indice
 LABEL_GAP = 24             # pt alrededor de una figura donde buscar llamadas
 LABEL_MAX_CHARS = 15         # longitud maxima de una llamada/cota
+INLINE_GAP = 8               # pt: una marca a menos de esto de una palabra de su linea es una vineta
+PROSE_WORDS = 3              # palabras de una linea de texto corrido (no una llamada de dibujo)
 INLINE_TABLE_MAX_ROWS = 40  # tablas mayores solo se referencian en la pagina
 INDEX_INLINE_PAGES = 40      # hasta N paginas el mapa de paginas va tambien dentro del INDICE
 VECTOR_RENDER_DPI = 200      # planos/esquemas vectoriales: nitidez para cotas y bornes
@@ -770,6 +773,111 @@ def callout_marker(c):
 
 
 # ----------------------------------------------------------------- figuras
+def _inline_with_text(r, words):
+    """Marca pequena en la misma linea que una palabra y pegada a ella: la vineta de una lista
+    o un simbolo del texto, no una marca del dibujo."""
+    for w in words:
+        alto = min(r.height, w[3] - w[1]) or 1
+        if min(r.y1, w[3]) - max(r.y0, w[1]) >= alto * 0.5 and -1 < w[0] - r.x1 < INLINE_GAP:
+            return True
+    return False
+
+
+def _prose_lines(words, rect):
+    """Lineas de texto corrido (al menos PROSE_WORDS palabras) con el centro dentro de `rect`."""
+    lines = {}
+    for w in words:
+        if center_in(pymupdf.Rect(w[:4]), rect):
+            # por renglon visto, no por bloque: un renglon puede venir partido en varios bloques
+            lines.setdefault(round((w[1] + w[3]) / 6), []).append(pymupdf.Rect(w[:4]))
+    out = []
+    for ws in lines.values():
+        ws.sort(key=lambda w: w.x0)
+        run = [ws[0]]
+        for w in ws[1:] + [None]:
+            # palabras seguidas (hueco menor que el alto de la letra): etiquetas sueltas no cuentan
+            if w is not None and w.x0 - run[-1].x1 < 1.5 * w.height:
+                run.append(w)
+                continue
+            if len(run) >= PROSE_WORDS:
+                out.append(pymupdf.Rect(run[0].x0, min(x.y0 for x in run), run[-1].x1, max(x.y1 for x in run)))
+            run = [w]
+    return out
+
+
+def _grow(r, g):
+    """`r` agrandado `g` pt por cada lado."""
+    return pymupdf.Rect(r.x0 - g, r.y0 - g, r.x1 + g, r.y1 + g)
+
+
+def _first_op(d):
+    items = d.get("items") or []
+    return items[0][0] if items else ""
+
+
+def _long_line(d):
+    """Trazo de una sola raya recta y larga: une dibujos, no forma parte de ninguno."""
+    if len(d.get("items") or []) != 1 or _first_op(d) != "l":
+        return False
+    r = d["rect"]                    # el motor libre no da los puntos: vale su diagonal
+    return math.hypot(r.width, r.height) >= MIN_VECTOR_SIDE
+
+
+def _split_joined(page, drawings, r, words):
+    """Un grupo de dibujos puede salir unido por trazos que en la pagina no se ven: una raya larga
+    (un cable, una flecha, las rayas de una tabla) o la parte de un dibujo que queda fuera de su
+    marco y que el PDF recorta. Si dentro del grupo hay texto corrido fuera de los dibujos, se
+    vuelve a agrupar sin las rayas largas y con cada trazo cortado a su marco: cada dibujo sale
+    aparte y el recorte no se come el texto."""
+    prose = _prose_lines(words, r)
+    if not prose:
+        return [r]
+    solid = [d for d in drawings if center_in(pymupdf.Rect(d["rect"]), r) and not _long_line(d)]
+    frames = [pymupdf.Rect(d["rect"]) for d in solid if _first_op(d) == "re"
+              and min(d["rect"].width, d["rect"].height) >= MIN_VECTOR_SIDE]
+    cut = []
+    for d in solid:
+        dr = pymupdf.Rect(d["rect"])
+        over = [f for f in frames if not f.contains(dr) and not dr.contains(f)
+                and f.get_area() > dr.get_area()          # el marco es mayor que lo que recorta
+                and _grow(f, 3).intersects(dr)]
+        if over:
+            f = max(over, key=lambda f: (dr & f).get_area())
+            c = pymupdf.Rect(max(dr.x0, f.x0), max(dr.y0, f.y0), min(dr.x1, f.x1), min(dr.y1, f.y1))
+            if c.x0 > c.x1 or c.y0 > c.y1:
+                continue                  # todo fuera de su marco: no se ve
+            d = dict(d, rect=c)           # (una raya sin alto tambien se recorta, no se tira)
+        cut.append(d)
+    if not cut:
+        return [r]
+    groups = [pymupdf.Rect(c) for c in page.cluster_drawings(drawings=cut)]
+    parts = merge_rects([c for c in groups if max(c.width, c.height) >= MIN_VECTOR_SIDE
+                         and min(c.width, c.height) >= MIN_VECTOR_THIN])
+    # trozo sin marco pegado a un dibujo con marco: es la parte que el PDF esconde fuera del marco
+    framed = [p for p in parts if any(p.contains(f) for f in frames)]
+    parts = [p for p in parts if p in framed or not any(_grow(q, 4).intersects(p) for q in framed)]
+    if not parts:
+        # solo rayas y marcas sueltas junto a un texto (una fila de leyenda): no es un dibujo.
+        # Un plano hecho de rayas largas si lo es: se queda entero
+        longs = sum(1 for d in drawings if center_in(pymupdf.Rect(d["rect"]), r) and _long_line(d))
+        return [r] if longs > len(solid) else []
+    # marcas pequenas pegadas a un dibujo (numeros de llamada) siguen con el
+    for c in groups:
+        if max(c.width, c.height) < MIN_VECTOR_SIDE and not _inline_with_text(c, words):
+            inside = any(f.contains(c) for f in frames)
+            for i, p in enumerate(parts):
+                # un dibujo con marco no toma lo que queda fuera: el PDF no lo ensena
+                if not inside and any(p is q for q in framed):
+                    continue
+                if _grow(p, LABEL_GAP).intersects(c):
+                    parts[i] = p | c          # PyMuPDF no cambia el Rect con |=
+                    break
+    # solo si el texto corrido queda fuera de los dibujos: si no, es un dibujo con su texto
+    if any(center_in(lr, p) for lr in prose for p in parts):
+        return [r]
+    return merge_rects(parts)
+
+
 def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_zones=()):
     pr = page.rect
     figs = []  # dict(rect, xrefs, kind)
@@ -785,6 +893,7 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
 
     vec = []
     small = []
+    words = page.get_text("words")
     try:
         if drawings is None:
             drawings = page.get_drawings()
@@ -801,7 +910,7 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
                     continue
                 if any(overlap_ratio(r, t) > 0.5 for t in tables_rects):  # rejilla de tabla
                     continue
-                vec.append(r)
+                vec.extend(_split_joined(page, drawings, r, words))
     except Exception as e:  # versiones antiguas sin cluster_drawings
         warnings.append(f"p{pno}: no se pudieron agrupar dibujos vectoriales ({e})")
 
@@ -811,7 +920,7 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
         # que la imagen y el OCR los conserven. Un solo paso, sin encadenar.
         targets = vec + [f["rect"] for f in figs]
         for r in small:
-            if max(r.width, r.height) > SMALL_MARK_MAX:
+            if max(r.width, r.height) > SMALL_MARK_MAX or _inline_with_text(r, words):
                 continue
             near = [t for t in targets if pymupdf.Rect(t.x0 - LABEL_GAP, t.y0 - LABEL_GAP,
                                                           t.x1 + LABEL_GAP, t.y1 + LABEL_GAP).intersects(r)
@@ -835,7 +944,6 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
     # icono alrededor de un parrafo). Si dentro hay un dibujo de verdad (un plano con muchas
     # etiquetas, un paso de montaje con un parrafo en su marco) se guarda la imagen, y su texto
     # sigue siendo texto de la pagina: no pasa a etiquetas ni a OCR (text_heavy).
-    words = page.get_text("words")
     kept = []
     for f in figs:
         f["text_heavy"] = False
@@ -2008,6 +2116,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         running = []
         for b in text_blocks:
             kept_md, kept_raw, kept_rect, sizes, all_bold = [], [], [], [], True
+            # una linea corta que cierra un parrafo no es una llamada del dibujo
+            n_lines = sum(1 for ln in b["lines"] if any(s["text"].strip() for s in ln["spans"]))
             for ln in b["lines"]:
                 md, raw = line_text(ln, symbol_fonts=symbol_fonts)
                 if not raw:
@@ -2040,7 +2150,9 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                         md = md_escape_text(raw)
                 # dentro de una figura: pasa a ser etiqueta de la figura
                 host = next((f for f in fig_label_zones if center_in(lr, f["rect"])), None)
-                if host is None and len(raw) <= LABEL_MAX_CHARS:
+                # solo numeros o codigos ("C", "4x", "12x"): una palabra suelta es texto o tabla
+                if (host is None and len(raw) <= LABEL_MAX_CHARS and n_lines == 1
+                        and not re.search(r"[^\W\d_]{4}", raw)):
                     # cota/llamada corta pegada al dibujo (p. ej. "C", "4x", "12x")
                     host = next((f for f in fig_label_zones
                                  if center_in(lr, pymupdf.Rect(f["rect"].x0 - LABEL_GAP, f["rect"].y0 - LABEL_GAP,
