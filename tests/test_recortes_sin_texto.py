@@ -60,10 +60,31 @@ def pagina_dibujo_con_trozo_fuera_del_marco():
         pg.texto(40, 80 + 14 * k, linea, size=10)
     pg.rect(40, 120, 160, 120, (1, 1, 1))      # marco relleno, como en los manuales
     dibujo(pg, 60, 140, columnas=30, filas=20)
-    pg.poligono([(80, 70), (180, 70), (180, 130), (80, 130)], (0.4, 0.6, 0.8))   # sale del marco
+    pg.poligono([(80, 70), (180, 70), (180, 130), (130, 140), (80, 130)], (0.4, 0.6, 0.8))   # sale del marco
     pg.rect(300, 60, 160, 120, (1, 1, 1))
     dibujo(pg, 320, 80, columnas=30, filas=20)
     pg.ops.append(b"0 0 0 RG 0.5 w %g %g m %g %g l S" % (180, pg.alto - 72, 302, pg.alto - 72))
+    return pg
+
+
+def pagina_numero_de_paso_bajo_dibujo():
+    """Dibujo y, justo debajo, el numero del paso siguiente ("7.") en su propio bloque."""
+    pg = ps.Pagina()
+    pg.rect(40, 100, 160, 120, (1, 1, 1))
+    dibujo(pg, 60, 120, columnas=30, filas=20)
+    pg.texto(40, 236, "7.", size=10)
+    pg.texto(300, 236, "Pull the small blue lever towards you.", size=10)
+    return pg
+
+
+def pagina_cruz_de_imprenta():
+    """Cruz de registro de imprenta (dos rayas y un circulo) impresa encima del texto."""
+    pg = ps.Pagina()
+    for k, linea in enumerate(["Use only water and a soft cloth for", "the outside of the machine and the door."]):
+        pg.texto(240, 90 + 12 * k, linea, size=10)
+    pg.ops.append(b"0 0 0 RG 0.25 w 237 %g m 285 %g l S 261 %g m 261 %g l S"
+                  % (pg.alto - 95, pg.alto - 95, pg.alto - 83, pg.alto - 107))
+    pg.poligono([(255, 89), (267, 89), (267, 101), (261, 103), (255, 101)], (1, 1, 1))
     return pg
 
 
@@ -99,6 +120,19 @@ class TestRecortesSinTexto(Base):
         self.assertEqual(len(cajas), 2, cajas)
         self.assertGreaterEqual(cajas[0][1], 119, "el recorte ha subido hasta el parrafo")
         self.assertIn("Check the drain hose", r.pagina(1))
+        self.assertValidacionLimpia(r)
+
+    def test_el_numero_de_paso_no_es_una_llamada(self):
+        r = self.convertir([pagina_numero_de_paso_bajo_dibujo()])
+        f = r.figuras()[0]
+        self.assertLessEqual(f["bbox"][3], 222, f["bbox"])
+        self.assertEqual(f["labels"], [])
+        self.assertValidacionLimpia(r)
+
+    def test_la_cruz_de_imprenta_no_es_un_dibujo(self):
+        r = self.convertir([pagina_cruz_de_imprenta()])
+        self.assertEqual(r.figuras(), [])
+        self.assertIn("soft cloth", r.pagina(1))
         self.assertValidacionLimpia(r)
 
 
