@@ -1610,7 +1610,8 @@ RULE_MAX_H = 1.5      # pt: una "raya" es un trazo casi sin alto
 RULE_MIN_W = 20       # pt: y con algo de largo
 RULE_MAX_SEGS = 5000  # mas rayas que esto en una pagina: es un plano, no una tabla
 RULE_SNAP = 2.0       # pt: dos rayas se tocan (union de columnas) si sus extremos estan a esta distancia
-RULE_TABLE_GAP = 250  # pt: rayas mas separadas que esto son de tablas distintas
+RULE_TABLE_GAP = 400  # pt: rayas mas separadas que esto son de tablas distintas (una fila de averias
+                      # con foto puede medir 300 pt; un parrafo entre dos tablas ya las corta aparte)
 RULE_PLAN_STROKE = 15 # pt: trazo de un plano (contorno, cota); las vinetas, flechas e iconos son menores
 RULE_HIDDEN_GAP = 12  # pt: hueco vertical dentro de una celda que la parte en dos columnas
 
@@ -1676,6 +1677,73 @@ def _rule_segments(page):
     return segs
 
 
+def near(v, cs):
+    """v esta a RULE_SNAP de alguno de los valores cs."""
+    return any(abs(v - c) <= RULE_SNAP for c in cs)
+
+
+def _rule_groups(segs):
+    """Reparte las rayas en tablas. Cada renglon de rayas se parte en tramos seguidos (rayas que se
+    tocan); un tramo sigue una tabla si esta a menos de RULE_TABLE_GAP de su ultimo renglon y ocupa
+    su mismo ancho, o si es una fila parcial que empieza y acaba en columnas de esa tabla (una celda
+    de la izquierda que abarca varias filas). Asi dos tablas lado a lado, una en cada columna de la
+    pagina, no se mezclan."""
+    tramos = []
+    for fila in _cluster(sorted(segs, key=lambda s: s[2]), 1, key=lambda s: s[2]):
+        cur = []
+        for sg in sorted(fila):
+            if cur and sg[0] > max(x[1] for x in cur) + RULE_SNAP:
+                tramos.append(cur)
+                cur = []
+            cur.append(sg)
+        tramos.append(cur)
+    tramos.sort(key=lambda t: t[0][2])
+    groups = []          # [rayas, x0, x1, bordes, y_ultimo]
+    for t in tramos:
+        tx0, tx1, ty = min(x[0] for x in t), max(x[1] for x in t), t[0][2]
+        for g in reversed(groups):
+            if ty - g[4] > RULE_TABLE_GAP:
+                continue
+            same = abs(tx0 - g[1]) <= RULE_SNAP and abs(tx1 - g[2]) <= RULE_SNAP
+            part = g[1] - RULE_SNAP <= tx0 and tx1 <= g[2] + RULE_SNAP and near(tx0, g[3]) and near(tx1, g[3])
+            if same or part:
+                g[0].extend(t)
+                g[3] |= {x[0] for x in t} | {x[1] for x in t}
+                g[4] = ty
+                break
+        else:
+            groups.append([list(t), tx0, tx1, {x[0] for x in t} | {x[1] for x in t}, ty])
+    return [g[0] for g in groups]
+
+
+def _open_bottom(page, page_words, y, x0, x1, inner, segs, solo_cabecera=False):
+    """Una tabla que sigue en la pagina siguiente no lleva raya de cierre: las lineas de texto
+    pegadas debajo de su ultima raya que respetan sus columnas (ninguna palabra cruza un corte) y
+    llegan sin hueco hasta el pie son su ultima fila. Si solo la cabecera lleva rayas
+    (solo_cabecera), el cuerpo acaba en el primer hueco o en la raya siguiente. Devuelve [y_final] o []."""
+    if not inner:
+        return []
+    pie = page.rect.height * (1 - MARGIN_RATIO)
+    if solo_cabecera:
+        pie = min([s[2] for s in segs if y < s[2] < pie and s[0] < x1 and s[1] > x0], default=pie)
+    lineas = _cluster(sorted((w for w in page_words if x0 <= (w[0] + w[2]) / 2 <= x1
+                              and y < (w[1] + w[3]) / 2 < pie), key=lambda w: w[3]), 2, key=lambda w: w[3])
+    if not lineas or any(y < s[2] < pie and s[0] < x1 and s[1] > x0 for s in segs):
+        return []
+    fin, alto = y, 0
+    for ln in lineas:
+        top, bot = min(w[1] for w in ln), max(w[3] for w in ln)
+        alto = max(alto, bot - top)
+        cruza = any(w[0] < c - RULE_SNAP and w[2] > c + RULE_SNAP for c in inner for w in ln)
+        if top - fin > max(6, alto * 0.8) or cruza:   # hueco o parrafo: ya no es de la tabla
+            return [fin + 1] if solo_cabecera and fin > y else []
+        fin = bot
+    # sin rayas debajo, la ultima fila tiene que llegar al pie (si no, es una nota bajo la tabla)
+    if not solo_cabecera and pie - fin > max(12, 2 * alto):
+        return []
+    return [fin + 1]
+
+
 def _joints(fila):
     """x donde una raya acaba y otra empieza a la misma altura."""
     starts = sorted(s[0] for s in fila)
@@ -1707,9 +1775,25 @@ def ruled_tables(page, page_words, taken=()):
     if not 3 <= len(segs) <= RULE_MAX_SEGS:
         return []
     taken = [pymupdf.Rect(t.bbox) for t in taken]
-    near = lambda v, cs: any(abs(v - c) <= RULE_SNAP for c in cs)
     out = []
-    for g in _cluster(sorted(segs, key=lambda s: s[2]), RULE_TABLE_GAP, key=lambda s: s[2]):
+    drawings = page.get_drawings()
+    marks = [d["rect"] for d in drawings if d["rect"].height > RULE_MAX_H
+             and max(d["rect"].width, d["rect"].height) <= SMALL_MARK_MAX]
+    # trazos que cuentan para el freno de planos: ni las casillas pequenas de una leyenda (numeros
+    # sobre fondo de color) ni los de una foto enmarcada que cabe en una fila de la tabla
+    fotos = [pymupdf.Rect(d["rect"]) for d in drawings if _first_op(d) == "re"
+             and min(d["rect"].width, d["rect"].height) >= MIN_VECTOR_SIDE]
+    strokes = [pymupdf.Rect(d["rect"]) for d in drawings if d["rect"].height > RULE_MAX_H
+               and max(d["rect"].width, d["rect"].height) > RULE_PLAN_STROKE
+               and not (_first_op(d) == "re" and max(d["rect"].width, d["rect"].height) <= 25)]
+
+    def plano(t, ry):
+        caja = pymupdf.Rect(t.bbox)
+        en_fila = [f for f in fotos if any(a - 1 <= f.y0 and f.y1 <= b + 1 for a, b in zip(ry, ry[1:]))]
+        return sum(1 for r in strokes if center_in(r, caja)
+                   and not any(center_in(r, f) for f in en_fila)) > max(10, len(ry))
+
+    for g in _rule_groups(segs):
         filas = _cluster(g, 1, key=lambda s: s[2])
         cuts = [sum(c) / len(c) for c in _cluster(sorted(x for f in filas for x in _joints(f)), RULE_SNAP)
                 if len(c) >= 2]
@@ -1719,7 +1803,10 @@ def ruled_tables(page, page_words, taken=()):
         x0, x1 = min(s[0] for s in touch), max(s[1] for s in touch)
         keep = [s for s in g if s in touch or (s[0] <= x0 + RULE_SNAP and s[1] >= x1 - RULE_SNAP)]
         ys = [f[0][2] for f in _cluster(keep, 1, key=lambda s: s[2])]
+        # rayas a menos de 3 pt (raya doble, cables de un dibujo) son una sola: ninguna fila es tan fina
+        ys = [y for i, y in enumerate(ys) if i == 0 or y - ys[i - 1] >= 3]
         inner = [c for c in cuts if x0 + RULE_SNAP < c < x1 - RULE_SNAP]
+        ys = ys + _open_bottom(page, page_words, ys[-1], x0, x1, inner, segs, len(ys) == 2)
         words = [w for w in page_words if x0 <= (w[0] + w[2]) / 2 <= x1 and ys[0] <= (w[1] + w[3]) / 2 <= ys[-1]]
         # una franja con texto que cruza un corte no es fila de tabla: corta la tabla ahi
         runs, cur = [], [ys[0]]
@@ -1732,13 +1819,18 @@ def ruled_tables(page, page_words, taken=()):
                 cur.append(yb)
         runs.append(cur)
         for ry in runs:
-            t = _ruled_grid(ry, keep, inner, x0, x1, words)
-            # dentro de un plano (lineas de cota partidas y cifras) hay muchos mas trazos grandes que rayas
-            bx0, by0, bx1, by1 = t.bbox if t else (0, 0, 0, 0)
-            if t and sum(1 for d in page.get_drawings() if d["rect"].height > RULE_MAX_H
-                         and max(d["rect"].width, d["rect"].height) > RULE_PLAN_STROKE
-                         and bx0 <= (d["rect"].x0 + d["rect"].x1) / 2 <= bx1
-                         and by0 <= (d["rect"].y0 + d["rect"].y1) / 2 <= by1) > max(10, len(ry)):
+            t = _ruled_grid(ry, keep, inner, x0, x1, words, marks)
+            # dentro de un plano (lineas de cota partidas y cifras) hay muchos mas trazos grandes que
+            # rayas. Si la tabla empieza o acaba pegada a un dibujo (la raya de abajo de un panel),
+            # se prueba quitando esas filas del borde antes de descartarla
+            # (como mucho una fila de cada borde: recortar mas acabaria cuadrando un plano entero)
+            if t and plano(t, ry) and len(ry) > 3:
+                for borde in (ry[1:], ry[:-1]):
+                    otra = _ruled_grid(borde, keep, inner, x0, x1, words, marks)
+                    if otra and not plano(otra, borde):
+                        ry, t = borde, otra
+                        break
+            if t and plano(t, ry):
                 continue
             if t and not any(overlap_ratio(pymupdf.Rect(t.bbox), k) > 0.1 or overlap_ratio(k, pymupdf.Rect(t.bbox)) > 0.1
                              for k in taken):
@@ -1747,7 +1839,7 @@ def ruled_tables(page, page_words, taken=()):
     return out
 
 
-def _ruled_grid(ys, keep, inner, x0, x1, words):
+def _ruled_grid(ys, keep, inner, x0, x1, words, marks=()):
     """Rejilla de una tabla de rayas (ver ruled_tables), o None si en la duda no es tabla."""
     if len(ys) < 3:
         return None
@@ -1773,7 +1865,10 @@ def _ruled_grid(ys, keep, inner, x0, x1, words):
     # En la duda, no es tabla y sale como texto (como antes): rejilla casi vacia (plano con cotas).
     # Hace falta texto en la mitad de las celdas, en cada columna en 2+ filas, y 2+ filas con
     # texto en 2+ columnas.
-    filled = [[bool(t) for _, t in r] for r in grid]
+    # una celda sin texto pero con un dibujo pequeno (numero de leyenda o simbolo dibujado) cuenta
+    # como llena: en muchas leyendas la primera columna son numeros o iconos dibujados
+    filled = [[bool(t) or any(bb[0] <= (m.x0 + m.x1) / 2 <= bb[2] and bb[1] <= (m.y0 + m.y1) / 2 <= bb[3]
+                              for m in marks) for bb, t in r] for r in grid]
     if (sum(map(sum, filled)) * 2 < len(grid) * len(grid[0])
             or any(sum(r[c] for r in filled) < 2 for c in range(len(grid[0])))
             or sum(1 for r in filled if sum(r) >= 2) < 2):
@@ -2134,6 +2229,14 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         figs = collect_figures(page, tables_rects, dpi, warnings, pno, fig_drawings,
                                skip_zones=[c["zone"] for c in callouts])
         figs = split_step_boxes(figs, fig_drawings, text_blocks)
+        # un dibujo que se mete por arriba en una tabla (un icono de la primera fila pegado al
+        # dibujo) acaba donde empieza la tabla: la fila ya sale en la tabla y en su imagen
+        for f in figs:
+            for t in tables_rects:
+                r = f["rect"]
+                if (f["kind"] == "vector" and r.y0 < t.y0 < r.y1 <= t.y1
+                        and min(r.x1, t.x1) - max(r.x0, t.x0) >= 0.9 * r.width and t.y0 - r.y0 >= MIN_VECTOR_SIDE):
+                    f["rect"] = pymupdf.Rect(r.x0, r.y0, r.x1, t.y0)
         # un fondo de pagina o un dibujo con mucho texto no se quedan el texto como etiquetas
         fig_label_zones = [f for f in figs if not f["background"] and not f["text_heavy"]]
         for f in figs:
@@ -2446,15 +2549,16 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 with open(out / "tables" / f"{tid}.csv", "w", newline="", encoding="utf-8-sig") as fh:
                     csv.writer(fh).writerows([[("" if c is None else str(c)) for c in r] for r in rows])
                 pos = position_label(blk["rect"], pr)
-                timg = None
+                # imagen de la tabla tal como esta en el PDF (siempre): si la lectura sale mal, el
+                # original se puede consultar y ampliar. Solo se cita en el .md si es imprescindible
+                clip = pymupdf.Rect(blk["rect"].x0 - 2, blk["rect"].y0 - 2,
+                                    blk["rect"].x1 + 2, blk["rect"].y1 + 2) & pr
+                pix = page.get_pixmap(clip=clip, dpi=max(dpi, VECTOR_RENDER_DPI), alpha=False)
+                data, ext, *_ = encode_best(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+                timg = f"images/{tid}.{ext}"
+                (out / timg).write_bytes(data)
                 if blk.get("vector_text"):
                     # parte del texto es trazo vectorial (CAD): la imagen es la referencia fiel
-                    clip = pymupdf.Rect(blk["rect"].x0 - 2, blk["rect"].y0 - 2,
-                                        blk["rect"].x1 + 2, blk["rect"].y1 + 2) & pr
-                    pix = page.get_pixmap(clip=clip, dpi=max(dpi, VECTOR_RENDER_DPI), alpha=False)
-                    data, ext, *_ = encode_best(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
-                    timg = f"images/{tid}.{ext}"
-                    (out / timg).write_bytes(data)
                     if ocr_cells:
                         note = (f"{ocr_cells} celdas completadas por OCR (marcadas ⟨ocr⟩, verifícalas "
                                 f"con la imagen)")

@@ -820,8 +820,17 @@ class Document:
             kinds = (pdfium_c.FPDF_PAGEOBJ_IMAGE, pdfium_c.FPDF_PAGEOBJ_SHADING)
             for n, obj in enumerate(p.get_objects(filter=kinds, max_depth=15)):
                 x0, y0, x1, y1 = obj.get_bounds()
-                (ax, ay), (bx, by) = conv(x0, y0), conv(x1, y1)
-                bb = (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
+                pts = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                # dentro de un grupo (form XObject) PDFium da la posicion relativa al grupo:
+                # se aplican las matrices de los grupos que lo contienen hasta llegar a la pagina
+                box = getattr(obj, "container", None)
+                while box is not None:
+                    m = box.get_matrix()
+                    pts = [(m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) for x, y in pts]
+                    box = getattr(box, "container", None)
+                pts = [conv(x, y) for x, y in pts]
+                bb = (min(x for x, _ in pts), min(y for _, y in pts),
+                      max(x for x, _ in pts), max(y for _, y in pts))
                 key, tr = 0, (1, 0, 0, 1, 0, 0)
                 if obj.type == pdfium_c.FPDF_PAGEOBJ_IMAGE and rot == 0 and obj.level == 0:
                     m = obj.get_matrix()
