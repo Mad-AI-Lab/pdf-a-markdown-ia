@@ -107,6 +107,8 @@ def _motor_elegido():
 
 
 MOTOR = _motor_elegido()
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from revisor import revisar_pagina  # noqa: E402  segunda pasada sobre cada pagina
 if MOTOR == "libre":
     # pdfplumber (MIT) + pypdfium2 (Apache/BSD): sin AGPL, apto para uso comercial
     import motor_libre as pymupdf  # noqa: E402
@@ -2472,6 +2474,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
     # ------- segunda pasada: escribe paginas
     section = ""
     page_rows = []
+    review = []              # revisor automatico: arreglos y dudas por pagina
     full_doc = []
     pages_lines = []
     needs_ocr = any(s for *_, s in pages_data) or any(
@@ -2714,6 +2717,10 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             else:
                 txt_lines.append(x)
         text = re.sub(r"\n{3,}", "\n\n", "\n".join(txt_lines)).rstrip() + "\n"
+        text, arreglos, dudas = revisar_pagina(text, lambda t: notice_start(t, True))
+        if arreglos or dudas:
+            review.append({"page": pno, "fixed": [{"type": t, "detail": d} for t, d in arreglos],
+                           "check": [{"type": t, "detail": d} for t, d in dudas]})
         (out / "pages" / f"{pid}.md").write_text(text, encoding="utf-8")
         # lo que de verdad queda escrito para esta pagina: su .md + sus tablas enlazadas aparte
         # (lo leido por OCR no cuenta: no es texto original del PDF)
@@ -2828,6 +2835,17 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 "Se comparan las palabras del PDF con lo que de verdad queda escrito en `pages/` y "
                 "`tables/` (cabeceras, pies y números de página se omiten a propósito y no cuentan). "
                 "Cada palabra listada falta en la salida: revisa la página contra el PDF.", ""] + val_lines + [""]
+    n_fix = sum(len(r["fixed"]) for r in review)
+    revisar = [r for r in review if r["check"]]
+    val += ["## Revisor automático", "",
+            f"- Arreglos hechos solo (párrafos juntados, sin cambiar palabras): **{n_fix}**",
+            f"- Páginas a revisar: **{len(revisar)}**"
+            + (": " + ", ".join(f"p{r['page']}" for r in revisar[:40]) + (" …" if len(revisar) > 40 else "")
+               if revisar else ""), ""]
+    for r in revisar:
+        val.append(f"- p{r['page']}: " + "; ".join(f"{c['type']} «{c['detail']}»" for c in r["check"][:6]))
+    if revisar:
+        val.append("")
     if warnings:
         val += ["## Avisos", ""] + [f"- {w}" for w in warnings] + [""]
     (out / "_validacion.md").write_text("\n".join(val), encoding="utf-8")
@@ -2939,6 +2957,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 "figures": ocr_stats["figures"], "table_cells": ocr_stats["cells"],
                 "marker": "⟨ocr⟩ = texto leido por OCR (no original); conf = confianza media %"},
         "warnings": warnings,
+        "review": review,
         "coords": "bbox en puntos PDF [x0,y0,x1,y1], origen arriba-izquierda",
     }
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
