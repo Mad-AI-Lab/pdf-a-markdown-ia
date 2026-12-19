@@ -151,6 +151,8 @@ TEXT_HEAVY_CHARS = 250       # un "dibujo" con tanto texto es un recuadro, no fi
 MIN_DRAWING_ITEMS = 50       # ...salvo que tenga al menos tantos trazos: plano o paso con texto
 NOTICE_BOX_RATIO = 0.5       # con titulo de aviso escrito basta la mitad de texto: es un recuadro de
                              # aviso y su texto sigue siendo texto y aviso, nunca solo etiquetas
+NOTICE_BOX_FILL = 0.4        # ...o, con menos texto, si sus lineas ocupan al menos esta parte del
+                             # recuadro: no hay sitio para un dibujo al lado, es solo el aviso
 VECTOR_TEXT_ITEMS = 400      # trazos dentro de una tabla a partir de los cuales hay texto dibujado
 REPEAT_MIN_PAGES = 4        # imagen identica en >= N paginas, en la mitad o mas y siempre en el mismo
 REPEAT_SAME_SPOT = 12.0     # sitio (+- puntos) = decorativa (logo, banda). Un dibujo de paso repetido en
@@ -923,6 +925,15 @@ def _notice_title_in(words):
     return any(notice_start(" ".join(ws), True) for ws in lines.values())
 
 
+def _text_fill(words, rect):
+    """Parte del recuadro que ocupa el rectangulo que envuelve todas sus palabras."""
+    if not words or rect.width <= 0 or rect.height <= 0:
+        return 0.0
+    x0, y0 = min(w[0] for w in words), min(w[1] for w in words)
+    x1, y1 = max(w[2] for w in words), max(w[3] for w in words)
+    return (x1 - x0) * (y1 - y0) / (rect.width * rect.height)
+
+
 def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_zones=()):
     pr = page.rect
     figs = []  # dict(rect, xrefs, kind)
@@ -995,8 +1006,9 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
         if f["kind"] == "vector":
             dentro = [w for w in words if center_in(pymupdf.Rect(w[:4]), f["rect"])]
             chars = sum(len(w[4]) for w in dentro)
-            if chars > TEXT_HEAVY_CHARS or (chars > TEXT_HEAVY_CHARS * NOTICE_BOX_RATIO
-                                            and _notice_title_in(dentro)):
+            if chars > TEXT_HEAVY_CHARS or (_notice_title_in(dentro) and (
+                    chars > TEXT_HEAVY_CHARS * NOTICE_BOX_RATIO
+                    or _text_fill(dentro, f["rect"]) >= NOTICE_BOX_FILL)):
                 if drawing_items_in(drawings or [], f["rect"]) < MIN_DRAWING_ITEMS:
                     continue
                 f["text_heavy"] = True
