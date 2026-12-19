@@ -69,7 +69,7 @@ output/<nombre-del-pdf>/
 ├── refs.md          ← id → página, posición, sección, texto ancla
 ├── avisos.md        ← avisos de seguridad con página, nivel y texto literal (si los hay)
 ├── manifest.json    ← metadatos completos
-└── _validacion.md   ← cobertura, orden de lectura, OCR y avisos
+└── _validacion.md   ← cobertura, orden de lectura, OCR, avisos y revisor automático
 ```
 
 ## Usarlo con tu IA
