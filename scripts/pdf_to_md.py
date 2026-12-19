@@ -441,6 +441,8 @@ def join_lines(lines_md):
             continue
         if s[0] in BULLETS:
             s = "- " + s[1:].lstrip()
+        elif s.startswith("**") and s[2:3] and s[2:3] in BULLETS:   # "**• Texto en negrita**"
+            s = "- **" + s[3:].lstrip()
         elif bullet_pending:
             s = "- " + s
         bullet_pending = False
@@ -2326,7 +2328,9 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 continue
             avg = sum(sizes) / len(sizes) if sizes else body_size
             raw_all = " ".join(kept_raw)
+            # una linea que empieza por vineta es un elemento de lista, nunca un titulo
             is_head = (len(raw_all) <= 120 and len(re.findall(r"[^\W\d_]", raw_all)) >= 2
+                       and raw_all.lstrip()[:1] not in BULLETS + VINETAS + "-"
                        and not re.search(r"\.{5,}|…{2,}", raw_all)) and (   # no lineas de indice con puntos
                 avg >= body_size * 1.18 or (all_bold and len(kept_raw) == 1 and avg >= body_size * 0.98
                                             and not raw_all.endswith((".", ":", ",")))

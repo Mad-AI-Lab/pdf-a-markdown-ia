@@ -88,6 +88,7 @@ def _unir_lineas_justificadas(blocks, words):
     info.sort(key=lambda t: ((t[4] + t[5]) / 2, t[2]))
     links = []
     used = set()
+    columnas = _columnas(blocks)
     for i, a in enumerate(info):
         if i in used:
             continue
@@ -114,7 +115,7 @@ def _unir_lineas_justificadas(blocks, words):
             else:
                 limit = JUSTIFY_GAP_RATIO * 0.35 * p[6]
             if 0 < gap and (gap <= limit and gap <= JUSTIFY_GAP_MAX * p[6]
-                            or gap <= JUSTIFY_GAP_COLUMNA * p[6] and _en_columna(blocks, p, q)):
+                            or gap <= JUSTIFY_GAP_COLUMNA * p[6] and _en_columna(columnas, p, q)):
                 links.append(((p[0], p[1]), (q[0], q[1])))
                 last = gap
             else:
@@ -198,19 +199,23 @@ def _unir_lineas_justificadas(blocks, words):
     return out, new_words
 
 
-def _en_columna(blocks, p, q):
-    """Los trozos p y q (misma linea base) caben dentro de una columna justificada: el bloque de
-    uno de los dos tiene al menos dos lineas de todo su ancho y abarca p y q. Asi, en columnas
-    estrechas, una palabra separada por un espacio muy ensanchado ("pieza,   rueda   lateral")
-    se une aunque el hueco sea grande; dos columnas no se unen (la otra queda fuera del ancho)."""
-    for bi in {p[0], q[0]}:
-        x0, y0, x1, y1 = blocks[bi]["bbox"]
-        if not (x0 - 1 <= p[2] and q[3] <= x1 + 1 and y0 <= (p[4] + p[5]) / 2 <= y1):
-            continue
-        llenas = sum(1 for ln in blocks[bi]["lines"] if ln["bbox"][2] - ln["bbox"][0] >= 0.9 * (x1 - x0))
-        if llenas >= 2:
-            return True
-    return False
+def _columnas(blocks):
+    """Rectangulos de los bloques que son columna justificada: al menos dos lineas de todo su ancho."""
+    out = []
+    for b in blocks:
+        x0, _, x1, _ = b["bbox"]
+        if sum(1 for ln in b["lines"] if ln["bbox"][2] - ln["bbox"][0] >= 0.9 * (x1 - x0)) >= 2:
+            out.append(b["bbox"])
+    return out
+
+
+def _en_columna(columnas, p, q):
+    """Los trozos p y q (misma linea base) caben dentro de una columna justificada (de cualquier
+    bloque: en "• Para   lavar   la rueda de" la columna es el bloque del tercer trozo). Asi, en
+    columnas estrechas, una palabra separada por un espacio muy ensanchado se une aunque el hueco
+    sea grande; dos columnas no se unen (la otra queda fuera del ancho)."""
+    y = (p[4] + p[5]) / 2
+    return any(x0 - 1 <= p[2] and q[3] <= x1 + 1 and y0 <= y <= y1 for x0, y0, x1, y1 in columnas)
 
 
 def _unir_sangrias(blocks, words):
