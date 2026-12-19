@@ -241,7 +241,9 @@ class ValidacionDeOrden(Base):
         r = self.convertir([pg])
         self.assertRegex(r.validacion, r"Texto desordenado: \*\*[1-9]\d*\*\*")
         self.assertIn("## Texto desordenado", r.validacion)
-        self.assertIn("`front cabinet)`", r.validacion)
+        # v1.7.1: la continuacion sangrada ("front cabinet)") ya va pegada a su elemento; lo que
+        # queda mezclado es el orden de los elementos de las dos columnas
+        self.assertIn("lista numerada fuera de orden", r.validacion)
 
 
 LEYENDA_IZQ = [(80.6, 550, "1. Main power supply - display"), (80.6, 570, "2. Spare (not fitted)"),
