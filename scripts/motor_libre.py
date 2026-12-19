@@ -218,8 +218,7 @@ def _unir_sangrias(blocks, words):
     ("- Pieza que lleve barniz" / "(Bz),"): no esta alineada a la izquierda con la linea de arriba.
     Se vuelve a pegar al bloque de arriba si esta justo debajo (sin hueco de parrafo), algo mas
     a la derecha, dentro de su ancho, con la misma letra y sin empezar por vineta o numero."""
-    texto = [b for b in blocks if b.get("lines")]
-    if len(texto) < 2:
+    if len(blocks) < 2:
         return blocks, words
     def size(ln):
         return max(s["size"] for s in ln["spans"])
@@ -235,7 +234,10 @@ def _unir_sangrias(blocks, words):
     orden = sorted(range(len(blocks)), key=lambda i: blocks[i]["bbox"][1])
     fondos = sorted(range(len(blocks)), key=lambda i: blocks[i]["bbox"][3])
     claves = [blocks[i]["bbox"][3] for i in fondos]
-    movidas = {}                                # (bno, lno) viejos -> (bno, lno) nuevos
+    ultimo_lno = {}                             # bno -> mayor numero de linea de sus palabras
+    for w in words:
+        ultimo_lno[w[5]] = max(ultimo_lno.get(w[5], 0), w[6])
+    movidas = {}                                # bno del bloque pegado -> (bno destino, desplazamiento)
     for ci in orden:
         c = blocks[ci]
         ln0 = primera(c)
@@ -257,19 +259,21 @@ def _unir_sangrias(blocks, words):
                     and c["bbox"][2] <= a["bbox"][2] + 1
                     and al["bbox"][2] >= a["bbox"][2] - 0.5 * h
                     and abs(size(al) - size(ln0)) <= 0.6):
-                base = 1 + max([w[6] for w in words if w[5] == a["number"]] + [len(a["lines"])])
-                for li, ln in enumerate(c["lines"]):
-                    movidas[(c["number"], ln.get("_lno", li))] = (a["number"], base + li)
+                base = 1 + max(ultimo_lno.get(a["number"], 0), len(a["lines"]))
+                movidas[c["number"]] = (a["number"], base)
+                ultimo_lno[a["number"]] = base + ultimo_lno.get(c["number"], 0)
+                for bno, (dst, off) in list(movidas.items()):   # lo ya pegado a c va ahora a a
+                    if dst == c["number"]:
+                        movidas[bno] = (a["number"], base + off)
                 a["lines"] = _orden_visual(a["lines"] + c["lines"])
                 a["bbox"] = (min(a["bbox"][0], c["bbox"][0]), min(a["bbox"][1], c["bbox"][1]),
                              max(a["bbox"][2], c["bbox"][2]), max(a["bbox"][3], c["bbox"][3]))
                 c["lines"] = []
                 raiz[ci] = ai
-                if movidas:
-                    words[:] = [(*w[:5], *movidas[(w[5], w[6])], w[7]) if (w[5], w[6]) in movidas else w
-                                for w in words]
-                    movidas = {}
                 break
+    if movidas:      # una sola pasada: las palabras del bloque pegado pasan a su destino
+        words = [(*w[:5], movidas[w[5]][0], movidas[w[5]][1] + w[6], w[7]) if w[5] in movidas else w
+                 for w in words]
     return [b for b in blocks if b["lines"]], words
 
 
@@ -715,19 +719,20 @@ class Page:
         if key not in d._cids:
             c = None
             pl = self._pl
+            if (pl.rotation or 0) % 360:      # pagina girada: no se pregunta ni se recuerda
+                return GLIFO_DESCONOCIDO
             try:
-                if not (pl.rotation or 0) % 360:
-                    tp = d._pdfium_page(self.number).get_textpage()
-                    try:
-                        tol = max(ch.size, 1.0) / 2
-                        i = tp.get_index((ch.x0 + ch.x1) / 2 + pl.mediabox[0],
-                                         (ch.y0 + ch.y1) / 2 + pl.mediabox[1], tol, tol)
-                        if i is not None and i >= 0:
-                            l, _, r, _ = tp.get_charbox(i, loose=True)
-                            if l - 1 <= (ch.x0 + ch.x1) / 2 + pl.mediabox[0] <= r + 1:
-                                c = tp.get_text_range(i, 1)
-                    finally:
-                        tp.close()
+                tp = d._pdfium_page(self.number).get_textpage()
+                try:
+                    tol = max(ch.size, 1.0) / 2
+                    i = tp.get_index((ch.x0 + ch.x1) / 2 + pl.mediabox[0],
+                                     (ch.y0 + ch.y1) / 2 + pl.mediabox[1], tol, tol)
+                    if i is not None and i >= 0:
+                        l, _, r, _ = tp.get_charbox(i, loose=True)
+                        if l - 1 <= (ch.x0 + ch.x1) / 2 + pl.mediabox[0] <= r + 1:
+                            c = tp.get_text_range(i, 1)
+                finally:
+                    tp.close()
             except Exception:
                 c = None
             n = int(ch.get_text()[5:-1])

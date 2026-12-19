@@ -35,8 +35,8 @@ class Pagina:
         """Texto con los codigos de letra tal cual (sin pasar por cp1252): para probar codigos que
         la codificacion no define. `fuente=b"/F3"`: Helvetica con un glifo de nombre desconocido
         en el codigo 129."""
-        self.ops.append(b"BT 0 0 0 rg " + fuente + b" %g Tf 1 0 0 1 %g %g Tm (" % (size, x, self.alto - base)
-                        + codigos + b") Tj ET")
+        tm = b"0 1 -1 0 %g %g" % (base, x) if self.giro == 90 else b"1 0 0 1 %g %g" % (x, self.alto - base)
+        self.ops.append(b"BT 0 0 0 rg " + fuente + b" %g Tf " % size + tm + b" Tm (" + codigos + b") Tj ET")
 
     def rect(self, x, y, w, h, color):
         self.ops.append(_rgb(color) + b" rg %g %g %g %g re f" % (x, self.alto - y - h, w, h))
