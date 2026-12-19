@@ -71,7 +71,7 @@ output/<pdf-name>/
 ├── refs.md          ← id → page, position, section, anchor text
 ├── avisos.md        ← safety notices with page, level and verbatim text (if any)
 ├── manifest.json    ← full metadata
-└── _validacion.md   ← coverage, reading order, OCR and warnings
+└── _validacion.md   ← coverage, reading order, OCR, warnings and the automatic review
 ```
 
 ## Use it with your AI
