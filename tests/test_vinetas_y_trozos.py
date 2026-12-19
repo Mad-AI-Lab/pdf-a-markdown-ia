@@ -86,5 +86,29 @@ class TrozosSueltos(Base):
         self.assertValidacionLimpia(r)
 
 
+class RecuadroDeAviso(Base):
+    def test_recuadro_gris_con_aviso_escrito_sale_como_texto_y_aviso(self):
+        # recuadro de fondo gris con icono dibujado, titulo de aviso y ~200 letras de texto: con
+        # menos de 250 letras salia como figura con el aviso metido en sus etiquetas
+        pg = ps.Pagina()
+        pg.rect(60, 280, 160, 115, (0.85, 0.85, 0.85))
+        pg.poligono([(70, 292), (76, 282), (82, 292)], (0, 0, 0))
+        pg.texto(86, 292, "PRECAUCIÓN", size=11, negrita=True)
+        columna(pg, 64, 304, [
+            (0, "• No guarde pinturas ni barnices"),
+            (8, "dentro del armario del taller si"),
+            (8, "la puerta no cierra del todo."),
+            (0, "• No apoye herramientas pesadas"),
+            (8, "sobre la tapa de cristal del cofre"),
+            (8, "de las brocas."),
+        ])
+        r = self.convertir([pg])
+        pag = r.pagina(1)
+        self.assertNotIn("![", pag)
+        self.assertIn("aviso escrito «PRECAUCIÓN»", pag)
+        self.assertIn("- No guarde pinturas ni barnices", pag)
+        self.assertValidacionLimpia(r)
+
+
 if __name__ == "__main__":
     unittest.main()
