@@ -32,6 +32,16 @@ class GlifosSinLetra(Base):
         self.assertIn("- Cierre bien la tapa del cofre.", pag)
         self.assertValidacionLimpia(r)
 
+    def test_vineta_en_pagina_girada_no_estropea_las_demas_paginas(self):
+        # en una pagina girada no se pregunta a PDFium; eso no debe valer para el resto del PDF
+        girada = ps.Pagina(842, 595, giro=90)
+        girada.texto_crudo(72, 200, b"\x81 Primera hoja apaisada del cuaderno.")
+        normal = ps.Pagina()
+        normal.texto_crudo(72, 200, b"\x81 Segunda hoja con la lista de tareas.")
+        r = self.convertir([girada, normal])
+        self.assertNotIn("(cid:", r.pagina(1) + r.pagina(2))
+        self.assertIn("- Segunda hoja con la lista de tareas.", r.pagina(2))
+
     def test_glifo_sin_letra_conocida_sale_marcado(self):
         pg = ps.Pagina()
         pg.texto_crudo(72, 200, b"Pulse \x81 para abrir el cofre.", fuente=b"/F3")
