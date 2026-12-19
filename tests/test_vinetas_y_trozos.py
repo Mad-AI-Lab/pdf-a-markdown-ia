@@ -119,6 +119,24 @@ class RecuadroDeAviso(Base):
         self.assertIn("- No guarde pinturas ni barnices", pag)
         self.assertValidacionLimpia(r)
 
+    def test_recuadro_gris_con_aviso_escrito_corto_sale_como_texto_y_aviso(self):
+        # mismo recuadro con solo ~90 letras: con menos de 125 seguia saliendo como figura
+        pg = ps.Pagina()
+        pg.rect(60, 280, 160, 70, (0.85, 0.85, 0.85))
+        pg.poligono([(70, 292), (76, 282), (82, 292)], (0, 0, 0))
+        pg.texto(86, 292, "PRECAUCIÓN", size=11, negrita=True)
+        columna(pg, 64, 304, [
+            (0, "Para no rayar la mesa del taller,"),
+            (0, "apoye el cofre de las brocas"),
+            (0, "sobre un trapo limpio."),
+        ])
+        r = self.convertir([pg])
+        pag = r.pagina(1)
+        self.assertNotIn("![", pag)
+        self.assertIn("aviso escrito «PRECAUCIÓN»", pag)
+        self.assertIn("apoye el cofre de las brocas", pag)
+        self.assertValidacionLimpia(r)
+
 
 if __name__ == "__main__":
     unittest.main()
