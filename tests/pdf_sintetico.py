@@ -31,6 +31,13 @@ class Pagina:
         self.ops.append(b"BT " + _rgb(color) + b" rg " + f + b" %g Tf %g Tw " % (size, tw) + tm
                         + b" Tm (" + _esc(s) + b") Tj ET")
 
+    def texto_crudo(self, x, base, codigos: bytes, size=10, fuente=b"/F1"):
+        """Texto con los codigos de letra tal cual (sin pasar por cp1252): para probar codigos que
+        la codificacion no define. `fuente=b"/F3"`: Helvetica con un glifo de nombre desconocido
+        en el codigo 129."""
+        self.ops.append(b"BT 0 0 0 rg " + fuente + b" %g Tf 1 0 0 1 %g %g Tm (" % (size, x, self.alto - base)
+                        + codigos + b") Tj ET")
+
     def rect(self, x, y, w, h, color):
         self.ops.append(_rgb(color) + b" rg %g %g %g %g re f" % (x, self.alto - y - h, w, h))
 
@@ -84,6 +91,8 @@ def guardar(paginas: list[Pagina], ruta: Path) -> Path:
 
     f1 = nuevo(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     f2 = nuevo(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    f3 = nuevo(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
+               b"/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [129 /glifoRaro] >> >>")
     raiz = nuevo(b"")            # catalogo y arbol de paginas: se rellenan al final
     arbol = nuevo(b"")
     kids = []
@@ -104,7 +113,7 @@ def guardar(paginas: list[Pagina], ruta: Path) -> Path:
             xobj += b"/Fm%d %d 0 R " % (k, fm)
         flujo = b"\n".join(pg.ops)
         c = nuevo(b"<< /Length %d >>\nstream\n" % len(flujo) + flujo + b"\nendstream")
-        recursos = b"<< /Font << /F1 %d 0 R /F2 %d 0 R >>" % (f1, f2)
+        recursos = b"<< /Font << /F1 %d 0 R /F2 %d 0 R /F3 %d 0 R >>" % (f1, f2, f3)
         if xobj:
             recursos += b" /XObject << " + xobj + b">>"
         recursos += b" >>"

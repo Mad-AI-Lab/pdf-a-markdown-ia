@@ -288,6 +288,7 @@ def words_of(text):
     """Tokens comparables para la validacion (ignora signos sueltos, vinetas pegadas al
     principio y los escapes del Markdown, como "palabra\\." o "\\#3")."""
     text = text.replace("\xad", "")   # guion blando invisible: el .md lo quita al escribir
+    text = text.replace(SYM_L, "").replace(SYM_R, "")   # "⟦?⟧" del motor: md_plain tambien las quita
     out = []
     for w in re.split(r"\s+", text):
         w = re.sub(r"\\(?=[^\w\s])", "", w).lstrip(VINETAS)

@@ -16,6 +16,7 @@ Coordenadas: como PyMuPDF, origen arriba-izquierda de la CropBox, en puntos, pag
 from __future__ import annotations
 
 import importlib
+import bisect
 import io
 import math
 import re
@@ -58,6 +59,11 @@ LAPARAMS = {"line_margin": 0.5, "char_margin": 2.0, "word_margin": 0.1,
 JUSTIFY_GAP_RATIO = 1.35    # trozos de una linea justificada: hueco <= 1.35 x hueco entre palabras
 JUSTIFY_GAP_MAX = 1.2       # ... y nunca mas de 1.2 x la altura de la letra (columnas: no se unen)
 JUSTIFY_GAP_LAST = 1.15     # entre dos palabras sueltas: <= 1.15 x el hueco anterior de esa linea
+JUSTIFY_GAP_COLUMNA = 2.5   # trozos DENTRO de una columna justificada: hueco <= 2.5 x la altura
+SANGRIA_MAX = 2.5           # continuacion sangrada de un elemento de lista: sangria <= 2.5 x la altura
+SANGRIA_HUECO = 0.5         # ... y pegada a la linea de arriba (hueco <= 0.5 x la altura)
+CID = re.compile(r"\(cid:\d+\)")    # letra que pdfminer no sabe pasar a Unicode
+GLIFO_DESCONOCIDO = "\u27e6?\u27e7"  # "⟦?⟧": dibujo de una fuente sin letra conocida (no se inventa)
 
 
 def _unir_lineas_justificadas(blocks, words):
@@ -107,7 +113,8 @@ def _unir_lineas_justificadas(blocks, words):
                 limit = JUSTIFY_GAP_LAST * last     # dos palabras sueltas: "lit" | "if"
             else:
                 limit = JUSTIFY_GAP_RATIO * 0.35 * p[6]
-            if 0 < gap <= limit and gap <= JUSTIFY_GAP_MAX * p[6]:
+            if 0 < gap and (gap <= limit and gap <= JUSTIFY_GAP_MAX * p[6]
+                            or gap <= JUSTIFY_GAP_COLUMNA * p[6] and _en_columna(blocks, p, q)):
                 links.append(((p[0], p[1]), (q[0], q[1])))
                 last = gap
             else:
@@ -189,6 +196,81 @@ def _unir_lineas_justificadas(blocks, words):
             ln.pop("_lno", None)
         b["lines"] = _orden_visual(b["lines"])
     return out, new_words
+
+
+def _en_columna(blocks, p, q):
+    """Los trozos p y q (misma linea base) caben dentro de una columna justificada: el bloque de
+    uno de los dos tiene al menos dos lineas de todo su ancho y abarca p y q. Asi, en columnas
+    estrechas, una palabra separada por un espacio muy ensanchado ("pieza,   rueda   lateral")
+    se une aunque el hueco sea grande; dos columnas no se unen (la otra queda fuera del ancho)."""
+    for bi in {p[0], q[0]}:
+        x0, y0, x1, y1 = blocks[bi]["bbox"]
+        if not (x0 - 1 <= p[2] and q[3] <= x1 + 1 and y0 <= (p[4] + p[5]) / 2 <= y1):
+            continue
+        llenas = sum(1 for ln in blocks[bi]["lines"] if ln["bbox"][2] - ln["bbox"][0] >= 0.9 * (x1 - x0))
+        if llenas >= 2:
+            return True
+    return False
+
+
+def _unir_sangrias(blocks, words):
+    """pdfminer separa en otro bloque la continuacion sangrada de un elemento de lista
+    ("- Pieza que lleve barniz" / "(Bz),"): no esta alineada a la izquierda con la linea de arriba.
+    Se vuelve a pegar al bloque de arriba si esta justo debajo (sin hueco de parrafo), algo mas
+    a la derecha, dentro de su ancho, con la misma letra y sin empezar por vineta o numero."""
+    texto = [b for b in blocks if b.get("lines")]
+    if len(texto) < 2:
+        return blocks, words
+    def size(ln):
+        return max(s["size"] for s in ln["spans"])
+    def ultima(b):
+        return max(b["lines"], key=lambda ln: ln["bbox"][3])
+    def primera(b):
+        return min(b["lines"], key=lambda ln: (ln["bbox"][1], ln["bbox"][0]))
+    raiz = {}
+    def find(i):
+        while raiz.get(i, i) != i:
+            i = raiz[i]
+        return i
+    orden = sorted(range(len(blocks)), key=lambda i: blocks[i]["bbox"][1])
+    fondos = sorted(range(len(blocks)), key=lambda i: blocks[i]["bbox"][3])
+    claves = [blocks[i]["bbox"][3] for i in fondos]
+    movidas = {}                                # (bno, lno) viejos -> (bno, lno) nuevos
+    for ci in orden:
+        c = blocks[ci]
+        ln0 = primera(c)
+        h = max(ln0["bbox"][3] - ln0["bbox"][1], 0.1)
+        t0 = "".join(s["text"] for s in ln0["spans"]).lstrip()
+        if not t0 or t0[0] in "•●▪■◦‣∙·-–" or re.match(r"\d+[.)]\s", t0):
+            continue
+        ini = bisect.bisect_left(claves, c["bbox"][1] - SANGRIA_HUECO * h - 0.3 * h)
+        fin = bisect.bisect_right(claves, c["bbox"][1] + 0.3 * h)
+        for k in range(ini, fin):
+            ai = find(fondos[k])
+            if ai == ci or find(ci) == ai:
+                continue
+            a = blocks[ai]
+            al = ultima(a)
+            hueco = c["bbox"][1] - al["bbox"][3]
+            if (-0.3 * h <= hueco <= SANGRIA_HUECO * h
+                    and al["bbox"][0] + 2 <= c["bbox"][0] <= al["bbox"][0] + SANGRIA_MAX * h
+                    and c["bbox"][2] <= a["bbox"][2] + 1
+                    and al["bbox"][2] >= a["bbox"][2] - 0.5 * h
+                    and abs(size(al) - size(ln0)) <= 0.6):
+                base = 1 + max([w[6] for w in words if w[5] == a["number"]] + [len(a["lines"])])
+                for li, ln in enumerate(c["lines"]):
+                    movidas[(c["number"], ln.get("_lno", li))] = (a["number"], base + li)
+                a["lines"] = _orden_visual(a["lines"] + c["lines"])
+                a["bbox"] = (min(a["bbox"][0], c["bbox"][0]), min(a["bbox"][1], c["bbox"][1]),
+                             max(a["bbox"][2], c["bbox"][2]), max(a["bbox"][3], c["bbox"][3]))
+                c["lines"] = []
+                raiz[ci] = ai
+                if movidas:
+                    words[:] = [(*w[:5], *movidas[(w[5], w[6])], w[7]) if (w[5], w[6]) in movidas else w
+                                for w in words]
+                    movidas = {}
+                break
+    return [b for b in blocks if b["lines"]], words
 
 
 def _orden_visual(lines):
@@ -344,9 +426,10 @@ class _Row:
 
 
 class _Table:
-    def __init__(self, t, off):
+    def __init__(self, t, off, cids=None):
         ox, oy = off
         self._t = t
+        self._cids = cids or {}
         b = t.bbox
         self.bbox = (b[0] - ox, b[1] - oy, b[2] - ox, b[3] - oy)
         self.rows = [_Row(r, off) for r in t.rows]
@@ -354,7 +437,12 @@ class _Table:
         self.col_count = max((len(r.cells) for r in self.rows), default=0)
 
     def extract(self):
-        return self._t.extract()
+        """Si una celda trae "(cid:N)" (pagina releida sin pasar por el texto), se usa la letra ya
+        averiguada para ese codigo si es la misma en todas las fuentes; si no, GLIFO_DESCONOCIDO."""
+        def letra(m):
+            vals = {v for (_, t), v in self._cids.items() if t == m.group()}
+            return vals.pop() if len(vals) == 1 and None not in vals else GLIFO_DESCONOCIDO
+        return [[CID.sub(letra, c) if c else c for c in fila] for fila in self._t.extract()]
 
 
 class _TableFinder:
@@ -485,6 +573,8 @@ class Page:
                         if not ch.upright:          # texto girado (cotas de planos): aparte
                             continue
                         t = ch.get_text().translate(LIGADURAS)
+                        if CID.fullmatch(t):
+                            t = ch._text = self._letra_de_cid(ch)
                         bb = box(ch)
                         if dup(t, bb):
                             continue
@@ -528,6 +618,7 @@ class Page:
             if lines:
                 blocks.append({"type": 0, "number": bno, "bbox": box(tb), "lines": lines})
         blocks, words = _unir_lineas_justificadas(blocks, words)
+        blocks, words = _unir_sangrias(blocks, words)
         self._rotated_lines(rotated, blocks, words, box, dup, len(boxes))
         self._text = (blocks, words)
         # tablas y dibujos usaran los objetos de la pagina: se sacan ya del analisis hecho
@@ -575,7 +666,7 @@ class Page:
             for run in runs:
                 text, wds, wcur, bbl = "", [], None, None
                 for along, ch, size, adv, prev_end in run:
-                    t = ch.get_text().translate(LIGADURAS)
+                    t = CID.sub(GLIFO_DESCONOCIDO, ch.get_text().translate(LIGADURAS))
                     bb = box(ch)
                     if dup(t, bb):
                         continue
@@ -614,6 +705,37 @@ class Page:
                 for wno, w in enumerate(wds):
                     words.append((*w["bb"], w["t"], bno, 0, wno))
                 bno += 1
+
+    def _letra_de_cid(self, ch):
+        """Letra de un codigo que pdfminer da como "(cid:N)". Se pregunta a PDFium, que sigue la
+        norma (en WinAnsiEncoding los codigos sin asignar son la vineta) y la codificacion propia
+        de la fuente incrustada. Si tampoco lo sabe: GLIFO_DESCONOCIDO. Se recuerda por fuente."""
+        d = self.parent
+        key = (ch.fontname, ch.get_text())
+        if key not in d._cids:
+            c = None
+            pl = self._pl
+            try:
+                if not (pl.rotation or 0) % 360:
+                    tp = d._pdfium_page(self.number).get_textpage()
+                    try:
+                        tol = max(ch.size, 1.0) / 2
+                        i = tp.get_index((ch.x0 + ch.x1) / 2 + pl.mediabox[0],
+                                         (ch.y0 + ch.y1) / 2 + pl.mediabox[1], tol, tol)
+                        if i is not None and i >= 0:
+                            l, _, r, _ = tp.get_charbox(i, loose=True)
+                            if l - 1 <= (ch.x0 + ch.x1) / 2 + pl.mediabox[0] <= r + 1:
+                                c = tp.get_text_range(i, 1)
+                    finally:
+                        tp.close()
+            except Exception:
+                c = None
+            n = int(ch.get_text()[5:-1])
+            # PDFium devuelve el propio codigo (chr(N)) cuando tampoco sabe la letra: no se inventa
+            if not c or len(c) != 1 or not c.isprintable() or c.isspace() or c == "\ufffd" or ord(c) == n:
+                c = None
+            d._cids[key] = c
+        return d._cids[key] or GLIFO_DESCONOCIDO
 
     def get_text(self, kind="text", sort=False, **kw):
         if self._text is None:
@@ -702,7 +824,7 @@ class Page:
         settings = {"vertical_strategy": vertical_strategy, "horizontal_strategy": horizontal_strategy,
                     "snap_tolerance": snap_tolerance, "join_tolerance": join_tolerance}
         try:
-            found = [_Table(t, self._off) for t in target.find_tables(settings)]
+            found = [_Table(t, self._off, self.parent._cids) for t in target.find_tables(settings)]
         except Exception:
             found = []
         return _TableFinder([t for t in found if self._real_table(t)])
@@ -773,6 +895,7 @@ class Document:
         self._pdfium_pages = {}
         self._last = None
         self._kept_objects = 0     # objetos guardados entre pasadas (tope KEEP_OBJECTS_BUDGET)
+        self._cids = {}            # (fuente, "(cid:N)") -> letra segun PDFium (None: desconocida)
 
     def _touch(self, i):
         """Libera el analisis (pdfminer) y el render de la pagina anterior: memoria plana
