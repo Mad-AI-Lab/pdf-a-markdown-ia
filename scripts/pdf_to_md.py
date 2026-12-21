@@ -1559,6 +1559,8 @@ def table_rows(page, tab, page_words=None):
             if hlines is None:
                 hlines = []
                 for d in page.get_drawings():
+                    if not d["items"] or d["items"][0][0] not in ("l", "re"):
+                        continue  # curvas: el borde de un dibujo no es una raya de la tabla
                     q = d["rect"]
                     if q.height <= 2:
                         hlines.append(((q.y0 + q.y1) / 2, q.x0, q.x1))
