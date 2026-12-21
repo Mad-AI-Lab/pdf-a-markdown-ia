@@ -1550,6 +1550,28 @@ def table_rows(page, tab, page_words=None):
             for w in ws:
                 row_block_cols.setdefault((ri, w[5]), set()).add(ci)
         merged = set()
+        hlines = None         # rayas horizontales de la pagina, solo si hace falta mirarlas
+
+        def raya_entre(ri, ci):
+            """El PDF dibuja una raya entre la fila ri y la de encima, en la columna ci:
+            entonces son celdas distintas aunque el texto sea un solo bloque del PDF."""
+            nonlocal hlines
+            if hlines is None:
+                hlines = []
+                for d in page.get_drawings():
+                    q = d["rect"]
+                    if q.height <= 2:
+                        hlines.append(((q.y0 + q.y1) / 2, q.x0, q.x1))
+                    else:     # recuadro de una celda: su borde de arriba y el de abajo
+                        hlines += [(q.y0, q.x0, q.x1), (q.y1, q.x0, q.x1)]
+            if not col_x[ci]:
+                return False
+            c = grid[ri][ci]
+            y = c[1] if c else row_y[ri][0]
+            x0, x1 = col_x[ci]
+            return any(abs(hy - y) <= 2 and min(hx1, x1) - max(hx0, x0) >= 0.6 * (x1 - x0)
+                       for hy, hx0, hx1 in hlines)
+
         for ci in range(ncol):
             anchor, prev_blocks = None, set()
             for ri in range(len(grid)):
@@ -1559,7 +1581,8 @@ def table_rows(page, tab, page_words=None):
                     continue
                 blocks = {w[5] for w in ws}
                 shared = blocks & prev_blocks
-                if anchor is not None and shared and all(row_block_cols[(ri, b)] == {ci} for b in shared):
+                if (anchor is not None and shared and all(row_block_cols[(ri, b)] == {ci} for b in shared)
+                        and not raya_entre(ri, ci)):
                     buckets[(anchor, ci)].extend(buckets.pop((ri, ci)))
                     merged.add((ri, ci))
                 else:
