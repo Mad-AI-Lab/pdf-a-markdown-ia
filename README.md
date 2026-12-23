@@ -39,6 +39,8 @@ OCR (optional, only for scanned PDFs):
 | macOS | `brew install tesseract` |
 | Linux | `sudo apt install tesseract-ocr` |
 
+Better paragraphs and headings (optional): `pip install opendataloader-pdf==2.7.0` (Apache-2.0) plus Java 11+ on the PATH or in `JAVA_HOME`. The default engine then takes paragraph and heading boundaries from [OpenDataLoader PDF](https://github.com/opendataloader-project/opendataloader-pdf) and keeps its own checks (justified lines, columns, hyphenation, coverage). Without it, or with `PDF_MD_ODL=0`, it uses its own rules; `_validacion.md` says which one was used.
+
 The scripts **never install anything by themselves**: if something is missing they stop (or warn) and print the exact command. OCR languages are downloaded into `tessdata/` from a fixed version of the official repository and kept only if their SHA-256 fingerprint matches.
 
 ## Quick start
