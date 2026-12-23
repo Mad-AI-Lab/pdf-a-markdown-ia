@@ -10,6 +10,7 @@ Sustituye a PyMuPDF (AGPL) imitando SOLO la parte de su API que usa pdf_to_md.py
 Librerias (todas gratis y de uso comercial libre, sin obligacion de publicar codigo):
     pdfplumber / pdfminer.six  (MIT)          texto, fuentes, posiciones, dibujos, tablas
     pypdfium2 / PDFium         (Apache-2.0 / BSD-3)  renderizado y extraccion de imagenes
+    opendataloader-pdf         (Apache-2.0, opcional, necesita Java 11+)  parrafos y titulos
 
 Coordenadas: como PyMuPDF, origen arriba-izquierda de la CropBox, en puntos, pagina ya rotada.
 """
@@ -18,8 +19,13 @@ from __future__ import annotations
 import importlib
 import bisect
 import io
+import json
 import math
+import os
 import re
+import shutil
+import tempfile
+from pathlib import Path
 
 # ----------------------------------------------------------------- dependencias
 # Versiones probadas (las mismas que requirements.txt). El script NO instala nada por su
@@ -63,6 +69,17 @@ JUSTIFY_GAP_COLUMNA = 2.5   # trozos DENTRO de una columna justificada: hueco <=
 JUSTIFY_GAP_LLENA = 5.0     # ... o <= 5 x la altura si los trozos llenan la columna hasta su borde
 SANGRIA_MAX = 2.5           # continuacion sangrada de un elemento de lista: sangria <= 2.5 x la altura
 SANGRIA_HUECO = 0.5         # ... y pegada a la linea de arriba (hueco <= 0.5 x la altura)
+# OpenDataLoader PDF (opcional): reconstruye los parrafos como los maqueto el autor (lineas
+# justificadas, sangrias, listas). Sus parrafos sirven de plano para juntar las lineas que
+# pdfminer parte. Sin el paquete o sin Java, el motor sigue con sus propias reglas.
+ODL_PAQUETE = "opendataloader-pdf==2.7.0"
+ODL_TIPOS = {"paragraph", "heading", "list item", "caption"}    # elementos con texto
+ODL_MARGEN_X = 1.5          # pt: el rectangulo de OpenDataLoader es el de las letras, algo justo
+ODL_MARGEN_Y = 0.35         # ... y en vertical, fraccion de la altura de la linea
+ESPACIO_MAX = 1.35          # justificado: el hueco entre trozos no pasa de los espacios de su linea
+                            # (uno menor es un espacio normal: "Para lavar" junto a "la   rueda   de")
+FIN_DE_FRASE = re.compile(r"[a-záéíóúñüàèìòùç]{2}[.;:]$")   # "seco." pegado a "Guarde"
+MARCA_LISTA = re.compile(r"^(?:[•●▪■◦‣∙·\-–]|\(?\d{1,3}[.)]|[a-z][.)])$")
 CID = re.compile(r"\(cid:\d+\)")    # letra que pdfminer no sabe pasar a Unicode
 GLIFO_DESCONOCIDO = "\u27e6?\u27e7"  # "⟦?⟧": dibujo de una fuente sin letra conocida (no se inventa)
 
@@ -122,11 +139,21 @@ def _unir_lineas_justificadas(blocks, words):
                 last = gap
             else:
                 last = 0.0
-    if not links:
-        for b in blocks:
+    return _fusionar(blocks, words, links)
+
+
+def _fusionar(blocks, words, links, block_links=(), tipos=None):
+    """Junta trozos: cada enlace de `links` une dos lineas (y sus bloques) en una; cada enlace de
+    `block_links` solo pone dos bloques en uno. `tipos`: indice de bloque -> tipo de OpenDataLoader
+    ("paragraph", "heading"...), que el bloque resultante guarda en "_odl"."""
+    tipos = tipos or {}
+    if not links and not block_links:
+        for bi, b in enumerate(blocks):
             for ln in b["lines"]:
                 ln.pop("_lno", None)
             b["lines"] = _orden_visual(b["lines"])
+            if bi in tipos:
+                b["_odl"] = tipos[bi]
         return blocks, words
 
     parent = {}
@@ -144,10 +171,12 @@ def _unir_lineas_justificadas(blocks, words):
     for (ba, la), (bb, lb) in links:
         union(("b", ba), ("b", bb))             # los bloques de los trozos pasan a ser uno
         union(("l", ba, la), ("l", bb, lb))     # y los trozos, una sola linea
+    for ba, bb in block_links:
+        union(("b", ba), ("b", bb))
     comp = {}
     for bi in range(len(blocks)):
         comp.setdefault(find(("b", bi)), []).append(bi)
-    touched = {k[0] for link in links for k in link}    # bloques con algun trozo que unir
+    touched = {k[0] for link in links for k in link} | {i for link in block_links for i in link}
     remap = {}                                  # (bno, lno) viejos -> (bno, lno) nuevos
     out, done = [], set()
     for bi, b in enumerate(blocks):
@@ -155,6 +184,8 @@ def _unir_lineas_justificadas(blocks, words):
         if len(members) == 1 and bi not in touched:
             for ln in b["lines"]:
                 remap[(b["number"], ln["_lno"])] = (b["number"], ln["_lno"])
+            if bi in tipos:
+                b["_odl"] = tipos[bi]
             out.append(b)
             continue
         if bi in done:
@@ -186,7 +217,11 @@ def _unir_lineas_justificadas(blocks, words):
                 remap[old] = (number, lno)
         bbox = (min(blocks[m]["bbox"][0] for m in members), min(blocks[m]["bbox"][1] for m in members),
                 max(blocks[m]["bbox"][2] for m in members), max(blocks[m]["bbox"][3] for m in members))
-        out.append({"type": 0, "number": number, "bbox": bbox, "lines": new_lines})
+        nb = {"type": 0, "number": number, "bbox": bbox, "lines": new_lines}
+        tipo = next((tipos[m] for m in sorted(members) if m in tipos), None)
+        if tipo:
+            nb["_odl"] = tipo
+        out.append(nb)
     new_words, per_line = [], {}
     for w in words:
         k = remap.get((w[5], w[6]), (w[5], w[6]))
@@ -199,6 +234,150 @@ def _unir_lineas_justificadas(blocks, words):
             ln.pop("_lno", None)
         b["lines"] = _orden_visual(b["lines"])
     return out, new_words
+
+
+def _odl_estructura(path):
+    """({pagina 0..: [(tipo, (x0, y0, x1, y1))]}, None) con los parrafos, titulos y elementos de
+    lista de OpenDataLoader en coordenadas del PDF (y hacia arriba), o (None, motivo)."""
+    if os.environ.get("PDF_MD_ODL", "1") == "0":
+        return None, "desactivado (PDF_MD_ODL=0)"
+    try:
+        odl = importlib.import_module("opendataloader_pdf")
+    except ImportError:
+        return None, f"falta el paquete (python -m pip install \"{ODL_PAQUETE}\")"
+    if not shutil.which("java"):
+        home = os.environ.get("JAVA_HOME", "")
+        exe = Path(home) / "bin" / ("java.exe" if os.name == "nt" else "java")
+        if not (home and exe.is_file()):
+            return None, "falta Java 11+ (en el PATH o en JAVA_HOME)"
+        os.environ["PATH"] = str(exe.parent) + os.pathsep + os.environ.get("PATH", "")
+    with tempfile.TemporaryDirectory(prefix="pdfmd-odl-") as tmp:
+        entrada = Path(tmp) / "entrada.pdf"      # ruta ASCII: Java puede fallar con acentos o simbolos
+        try:
+            shutil.copyfile(path, entrada)
+            odl.convert(input_path=str(entrada), output_dir=tmp, format="json", quiet=True,
+                        image_output="off")
+            data = json.loads((Path(tmp) / "entrada.json").read_text(encoding="utf-8"))
+        except Exception as e:
+            return None, f"no ha podido leer el PDF ({type(e).__name__})"
+    out = {}
+
+    def walk(e):
+        t = e.get("type")
+        if t in ODL_TIPOS and e.get("bounding box") and e.get("page number"):
+            out.setdefault(e["page number"] - 1, []).append((t, tuple(e["bounding box"])))
+        if t == "table":                         # las tablas las hace la skill
+            return
+        for k in ("kids", "list items"):
+            for c in e.get(k) or ():
+                walk(c)
+    walk(data)
+    return out, None
+
+
+def _reagrupar_odl(blocks, words, elems):
+    """Junta las lineas segun los parrafos de OpenDataLoader (`elems`: [(tipo, rect de pagina)]).
+    Lineas del mismo elemento son un bloque. Trozos de la misma linea (misma altura) del mismo
+    elemento son una linea si cumplen la regla del texto justificado: en una linea todos los
+    espacios miden lo mismo ("enciende   la   luz": 24,9 y 24,9 pt), por grandes que sean.
+    Un hueco mucho mayor que los espacios de su linea es otra columna ("pantalla     10. Ajustes");
+    uno menor es un espacio normal entre trozos con espaciado distinto.
+    El hueco tras un numero de lista o una vineta no cuenta (es sangria, no espacio estirado).
+    Cada linea va al elemento mas pequeno que contiene su centro (un elemento de lista dentro de
+    su lista)."""
+    por_linea = {}
+    for w in words:
+        por_linea.setdefault((w[5], w[6]), []).append(w)
+
+    def espacios(bi, li):
+        """Huecos entre las palabras de un trozo (sin el que sigue a una marca de lista)."""
+        ws = sorted(por_linea.get((blocks[bi]["number"], blocks[bi]["lines"][li]["_lno"]), ()),
+                    key=lambda w: w[0])
+        return [q[0] - p[2] for k, (p, q) in enumerate(zip(ws, ws[1:]))
+                if q[0] > p[2] and not (k == 0 and MARCA_LISTA.match(p[4]))], ws
+    def elemento(bb):
+        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        my = ODL_MARGEN_Y * max(bb[3] - bb[1], 0.1)
+        best = None
+        for i, (_, (x0, y0, x1, y1)) in enumerate(elems):
+            if x0 - ODL_MARGEN_X <= cx <= x1 + ODL_MARGEN_X and y0 - my <= cy <= y1 + my:
+                area = (x1 - x0) * (y1 - y0)
+                if best is None or area < best[0]:
+                    best = (area, i)
+        return None if best is None else best[1]
+
+    por_elem = {}                                # elemento -> [(bloque, linea, bbox, tamano)]
+    for bi, b in enumerate(blocks):
+        for li, ln in enumerate(b["lines"]):
+            e = elemento(ln["bbox"])
+            if e is not None:
+                por_elem.setdefault(e, []).append((bi, li, ln["bbox"], max(s["size"] for s in ln["spans"])))
+    links, block_links, tipos = [], [], {}
+    for e, ls in por_elem.items():
+        cuenta = {}
+        for bi, *_ in ls:
+            cuenta[bi] = cuenta.get(bi, 0) + 1
+        for bi in cuenta:
+            tipos.setdefault(bi, elems[e][0])
+        # las lineas de un parrafo van una debajo de otra y se solapan en horizontal: si
+        # OpenDataLoader junta lineas de dos columnas, cada columna queda en su bloque
+        grupo = list(range(len(ls)))
+
+        def raiz(k):
+            while grupo[k] != k:
+                grupo[k] = grupo[grupo[k]]
+                k = grupo[k]
+            return k
+        for i in range(len(ls)):
+            for j in range(i + 1, len(ls)):
+                a, c = ls[i][2], ls[j][2]
+                if min(a[2], c[2]) - max(a[0], c[0]) >= 0.5 * min(a[2] - a[0], c[2] - c[0]):
+                    grupo[raiz(i)] = raiz(j)
+        lider = {}
+        for k, t in enumerate(ls):
+            bi = t[0]
+            g = raiz(k)
+            if g in lider and lider[g] != bi:
+                block_links.append((lider[g], bi))
+            lider.setdefault(g, bi)
+        ls = sorted(ls, key=lambda t: ((t[2][1] + t[2][3]) / 2, t[2][0]))
+        filas, fila = [], [ls[0]]
+        for a, c in zip(ls, ls[1:]):
+            h = max(min(a[2][3] - a[2][1], c[2][3] - c[2][1]), 0.1)
+            if abs((a[2][1] + a[2][3]) - (c[2][1] + c[2][3])) / 2 <= 0.3 * h and abs(a[3] - c[3]) <= 0.6:
+                fila.append(c)
+            else:
+                filas.append(fila)
+                fila = [c]
+        filas.append(fila)
+        for fila in filas:
+            if len(fila) < 2:
+                continue
+            fila.sort(key=lambda t: t[2][0])
+            internos, primeras, bordes = [], [], []
+            for k, t in enumerate(fila):
+                g, ws = espacios(t[0], t[1])
+                internos += g
+                primeras.append(ws[0][4] if ws else "")
+                # de palabra a palabra: la caja de la linea incluye el espacio final ("palabra ")
+                bordes.append((ws[0][0], ws[-1][2]) if ws else (t[2][0], t[2][2]))
+            entre = []
+            for k, (a, c) in enumerate(zip(fila, fila[1:])):
+                gap = bordes[k + 1][0] - bordes[k][1]
+                marca = k == 0 and MARCA_LISTA.match(primeras[0] or "") and not espacios(a[0], a[1])[0]
+                entre.append((gap, marca))
+            ref = sorted(internos + [g for g, m in entre if not m])
+            if not ref:
+                continue
+            med = ref[len(ref) // 2]
+            h = max(fila[0][2][3] - fila[0][2][1], 0.1)
+            for (gap, marca), a, c in zip(entre, fila, fila[1:]):
+                if gap < -1:
+                    continue
+                if (marca or len(ref) == 1 and gap <= JUSTIFY_GAP_LLENA * h
+                        or len(ref) > 1 and gap <= ESPACIO_MAX * med):
+                    links.append(((a[0], a[1]), (c[0], c[1])))
+    return _fusionar(blocks, words, links, block_links, tipos)
 
 
 def _columnas(blocks):
@@ -605,6 +784,14 @@ class Page:
                         bb = box(ch)
                         if dup(t, bb):
                             continue
+                        # despues de un punto de frase siempre va espacio, aunque el PDF no lo
+                        # escriba ("seco.Guarde"): minuscula + punto + mayuscula
+                        if wcur and t[:1].isupper() and FIN_DE_FRASE.search(wcur["t"]):
+                            words.append((*wcur["bb"], wcur["t"], bno, lno, wno))
+                            wno += 1
+                            wcur = None
+                            if cur is not None:
+                                cur["text"] += " "
                         font = _clean_font(ch.fontname)
                         size = round(ch.size, 2)
                         if cur is None or cur["font"] != font or abs(cur["size"] - size) > 0.05:
@@ -644,8 +831,12 @@ class Page:
                     lines.append({"bbox": box(tl), "spans": spans, "dir": (1, 0), "wmode": 0, "_lno": lno})
             if lines:
                 blocks.append({"type": 0, "number": bno, "bbox": box(tb), "lines": lines})
-        blocks, words = _unir_lineas_justificadas(blocks, words)
-        blocks, words = _unir_sangrias(blocks, words)
+        elems = self.parent._odl_pagina(self.number, pl, H, mx0, my0)
+        if elems:
+            blocks, words = _reagrupar_odl(blocks, words, elems)
+        else:
+            blocks, words = _unir_lineas_justificadas(blocks, words)
+            blocks, words = _unir_sangrias(blocks, words)
         self._rotated_lines(rotated, blocks, words, box, dup, len(boxes))
         self._text = (blocks, words)
         # tablas y dibujos usaran los objetos de la pagina: se sacan ya del analisis hecho
@@ -924,6 +1115,22 @@ class Document:
         self._last = None
         self._kept_objects = 0     # objetos guardados entre pasadas (tope KEEP_OBJECTS_BUDGET)
         self._cids = {}            # (fuente, "(cid:N)") -> letra segun PDFium (None: desconocida)
+        self._odl = None           # parrafos de OpenDataLoader por pagina (se leen una vez)
+        self.estructura = None     # "OpenDataLoader" o por que no se ha usado
+
+    def _odl_pagina(self, i, pl, H, mx0, my0):
+        """Elementos de OpenDataLoader de la pagina i en coordenadas de la pagina, o None (sin
+        OpenDataLoader o pagina girada: sus coordenadas no se han comprobado)."""
+        if self._odl is None:
+            self._odl, motivo = _odl_estructura(self.name)
+            self.estructura = "OpenDataLoader" if self._odl is not None else motivo
+            if self._odl is None:
+                self._odl = {}
+        if (pl.rotation or 0) % 360:
+            return None
+        ox, oy = self._pages[i]._off if self._pages[i] is not None else (0, 0)
+        return [(t, (x0 + mx0 - ox, H - y1 + my0 - oy, x1 + mx0 - ox, H - y0 + my0 - oy))
+                for t, (x0, y0, x1, y1) in self._odl.get(i, ())] or None
 
     def _touch(self, i):
         """Libera el analisis (pdfminer) y el render de la pagina anterior: memoria plana

@@ -303,6 +303,54 @@ def words_of(text):
     return out
 
 
+GUION_FIN = re.compile(r"[^\W\d_]-$")      # "in-" al final de una linea
+CONJUNCION = {"y", "o", "e", "u", "ni"}    # "pre- y postventa": prefijo suelto, no corte de linea
+GUION_CELDA = re.compile(r"(\S*[^\W\d_])-\s+([a-záéíóúñüàèìòùçß]\S*)")
+
+
+def unir_guiones_celda(texto, unidas):
+    """En una celda las lineas ya van unidas con espacio: "pul- sando" -> "pulsando"."""
+    def junta(m):
+        if m.group(2) in CONJUNCION:
+            return m.group(0)
+        wa, wc, wj = words_of(m.group(1) + "-"), words_of(m.group(2)), words_of(m.group(1) + m.group(2))
+        if wa and wc and wj:
+            unidas.append((wa[-1], wc[0], wj[0]))
+        return m.group(1) + m.group(2)
+    return GUION_CELDA.sub(junta, texto)
+
+
+def unir_guiones(md, raw, rects):
+    """Guionado: palabra cortada al final de una linea ("in-") que sigue en minuscula al principio
+    de la siguiente ("tervenciones en...") -> "intervenciones" en la primera linea. Cambia `md` y
+    `raw` (mismas lineas, en Markdown y en texto) y quita las lineas que se quedan vacias.
+    Devuelve [(trozo 1, trozo 2, palabra unida)] para la validacion."""
+    unidas = []
+    i = 0
+    while i < len(raw) - 1:
+        a, c = raw[i].rstrip(), raw[i + 1].lstrip()
+        ma, mc = md[i].rstrip(), md[i + 1].lstrip()
+        cola = "**" if ma.endswith("**") else ""
+        cabeza = "**" if mc.startswith("**") else ""
+        ma2, mc2 = ma[:len(ma) - len(cola)], mc[len(cabeza):]
+        if (GUION_FIN.search(a) and c[:1].islower() and ma2.endswith("-") and mc2[:1].islower()
+                and c.split(" ", 1)[0] not in CONJUNCION):
+            primera, _, resto = c.partition(" ")
+            mprimera, _, mresto = mc2.partition(" ")
+            wa, wc = words_of(a), words_of(primera)
+            if wa and wc:
+                unidas.append((wa[-1], wc[0], wa[-1][:-1] + wc[0]))
+            if mprimera.endswith("**"):          # la palabra era la ultima en negrita de su linea
+                mprimera, cola = mprimera[:-2], "**"
+            raw[i], raw[i + 1] = a[:-1] + primera, resto
+            md[i] = ma2[:-1] + mprimera + cola
+            md[i + 1] = (cabeza + mresto) if mresto.strip("* ") else ""
+        i += 1
+    keep = [k for k in range(len(raw)) if raw[k].strip()]
+    md[:], raw[:], rects[:] = [md[k] for k in keep], [raw[k] for k in keep], [rects[k] for k in keep]
+    return unidas
+
+
 def md_escape_text(s):
     """Asteriscos literales del PDF (notas al pie "English*", "*Factory default"):
     sin escapar, el Markdown los toma por cursiva y desaparecen al visualizarlo."""
@@ -2303,6 +2351,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         blocks = []
         out_words = []
         running = []
+        guiones = []             # palabras cortadas con guion que el .md escribe unidas
         for b in text_blocks:
             kept_md, kept_raw, kept_rect, sizes, all_bold = [], [], [], [], True
             # una linea corta que cierra un parrafo no es una llamada del dibujo
@@ -2357,7 +2406,6 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 kept_md.append(md)
                 kept_raw.append(raw)
                 kept_rect.append(lr)
-                out_words += words_of(raw)
                 for s in ln["spans"]:
                     if s["text"].strip():
                         sizes.append(s["size"])
@@ -2365,14 +2413,30 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                             all_bold = False
             if not kept_md:
                 continue
+            guiones += unir_guiones(kept_md, kept_raw, kept_rect)
+            for raw in kept_raw:
+                out_words += words_of(raw)
             avg = sum(sizes) / len(sizes) if sizes else body_size
             raw_all = " ".join(kept_raw)
-            # una linea que empieza por vineta es un elemento de lista, nunca un titulo
-            is_head = (len(raw_all) <= 120 and len(re.findall(r"[^\W\d_]", raw_all)) >= 2
+            # una linea que empieza por vineta es un elemento de lista, nunca un titulo; ni una
+            # palabra suelta en minuscula (trozo de una frase: "el", "que"). Un titulo que solo
+            # se deduce por la negrita no lo es si OpenDataLoader lo lee como parrafo o lista;
+            # con letra mas grande que el texto si lo es (OpenDataLoader no siempre lo ve)
+            # (salvo que tenga forma de titulo: todo en mayusculas o con numero de apartado)
+            forma_titulo = (raw_all.upper() == raw_all and len(re.findall(r"[^\W\d_]", raw_all)) >= 3
+                            or re.match(r"\d{1,2}(\.\d{1,2})*\.?\s+[A-ZÁÉÍÓÚÑÜ]", raw_all))
+            texto_odl = b.get("_odl") in ("paragraph", "list item", "caption") and not forma_titulo
+            # "ADVERTENCIA Lea estas instrucciones...": palabra de aviso + frase = un aviso
+            # escrito, no un titulo ("ADVERTENCIAS DE SEGURIDAD", en mayusculas, si es seccion)
+            frase_aviso = (notice_word(raw_all) and n_words(raw_all) > 1 and raw_all.upper() != raw_all
+                           and notice_start(raw_all, True) is None
+                           and FIRST_WORD_RE.match(raw_all).group(2) not in DASHES)   # "WARNINGS – Safety…"
+            is_head = (len(raw_all) <= 120 and not frase_aviso
+                       and not re.fullmatch(r"[^\W\d_A-ZÁÉÍÓÚÑÜ]+", raw_all.strip()) and len(re.findall(r"[^\W\d_]", raw_all)) >= 2
                        and raw_all.lstrip()[:1] not in BULLETS + VINETAS + "-"
                        and not re.search(r"\.{5,}|…{2,}", raw_all)) and (   # no lineas de indice con puntos
                 avg >= body_size * 1.18 or (all_bold and len(kept_raw) == 1 and avg >= body_size * 0.98
-                                            and not raw_all.endswith((".", ":", ",")))
+                                            and not raw_all.endswith((".", ":", ",")) and not texto_odl)
             )
             size_key = round(avg) if avg >= body_size * 1.18 else 0
             if is_head:
@@ -2384,8 +2448,10 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         for t in tabs:
             rows = t["rows"]
             for row in rows:
-                for c in row:
+                for k, c in enumerate(row):
                     if c:
+                        if isinstance(c, str):
+                            c = row[k] = unir_guiones_celda(c, guiones)
                         out_words += words_of(str(c))
             trect = pymupdf.Rect(t["bbox"])
             vtext = vector_items_inside(page_drawings, trect) > VECTOR_TEXT_ITEMS
@@ -2470,7 +2536,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                     continue
                 ws = words_of(raw)
                 pairs += list(zip(ws, ws[1:]))
-        validation.append((pno, Counter(words_of(" ".join(pdf_words))), omitted, pairs, cont_pairs))
+        validation.append((pno, Counter(words_of(" ".join(pdf_words))), omitted, pairs, cont_pairs, guiones))
         pages_data.append((pno, page, blocks, scanned))
         running_by_page[pno] = running
     if pdfium_doc is not None:
@@ -2765,7 +2831,13 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
     pair_lines = []
     cont_total = cont_bad = list_bad = 0
     cont_lines = []
-    for pno, pdf_c, omitted_c, pairs, cont_pairs in validation:
+    for pno, pdf_c, omitted_c, pairs, cont_pairs, guiones in validation:
+        escritas = written_words.setdefault(pno, Counter())
+        for a, c, junta in guiones:                # "intervenciones" escrita = "in-" + "tervenciones"
+            if escritas[junta] > 0 and escritas[a] < pdf_c[a]:
+                escritas[junta] -= 1
+                escritas[a] += 1
+                escritas[c] += 1
         # se cuentan las veces: si el mismo par sale dos veces en el PDF ("left front cabinet"
         # en dos elementos de una leyenda), una aparicion correcta no debe tapar la otra rota
         fw = written_flat.get(pno, "").split()
@@ -2817,6 +2889,10 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
            f"- Orden: pares de palabras contiguas que se separan: **{pair_bad}** de {pair_total}",
            f"- Texto desordenado: **{cont_bad + list_bad}** · saltos de línea rotos: {cont_bad} de {cont_total}"
            f" · listas numeradas fuera de orden: {list_bad}",
+           f"- Párrafos y títulos: "
+           + ("reconstruidos con OpenDataLoader" if getattr(doc, "estructura", None) == "OpenDataLoader"
+              else f"reglas propias del motor (OpenDataLoader: {doc.estructura})"
+              if getattr(doc, "estructura", None) else "reglas propias del motor"),
            *([f"- Orden de lectura tomado del PDF (el corte por columnas mezclaba el texto): "
               + ", ".join(f"p{p}" for p in stream_pages)] if stream_pages else []),
            f"- Referencias rotas: **{len(broken)}**" + (": " + ", ".join(broken) if broken else ""),
