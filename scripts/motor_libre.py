@@ -74,6 +74,7 @@ SANGRIA_HUECO = 0.5         # ... y pegada a la linea de arriba (hueco <= 0.5 x 
 # pdfminer parte. Sin el paquete o sin Java, el motor sigue con sus propias reglas.
 ODL_PAQUETE = "opendataloader-pdf==2.7.0"
 ODL_TIPOS = {"paragraph", "heading", "list item", "caption"}    # elementos con texto
+ODL_SALTO = 0.8            # hueco vertical (x alto de letra) desde el que dos lineas son otro parrafo
 ODL_MARGEN_X = 1.5          # pt: el rectangulo de OpenDataLoader es el de las letras, algo justo
 ODL_MARGEN_Y = 0.35         # ... y en vertical, fraccion de la altura de la linea
 ESPACIO_MAX = 1.35          # justificado: el hueco entre trozos no pasa de los espacios de su linea
@@ -336,13 +337,15 @@ def _reagrupar_odl(blocks, words, elems):
     for e, ls in por_elem.items():
         for bi, *_ in ls:
             tipos.setdefault(bi, elems[e][0])
-        # las lineas de un parrafo van una debajo de otra y se solapan en horizontal: si
-        # OpenDataLoader junta lineas de dos columnas, cada columna queda en su bloque
+        # las lineas de un parrafo van una debajo de otra, seguidas y solapadas en horizontal: si
+        # OpenDataLoader junta lineas de dos columnas, cada columna queda en su bloque, y un hueco
+        # de parrafo ("TITULO" / 15 pt / "PRECAUCION") separa dos bloques aunque los junte
         for i in range(len(ls)):
             for j in range(i + 1, len(ls)):
                 a, c = ls[i][2], ls[j][2]
                 if (ls[i][0] != ls[j][0]
-                        and min(a[2], c[2]) - max(a[0], c[0]) >= 0.5 * min(a[2] - a[0], c[2] - c[0])):
+                        and min(a[2], c[2]) - max(a[0], c[0]) >= 0.5 * min(a[2] - a[0], c[2] - c[0])
+                        and max(c[1] - a[3], a[1] - c[3]) <= ODL_SALTO * min(a[3] - a[1], c[3] - c[1])):
                     block_links.append((ls[i][0], ls[j][0]))
         ls = sorted(ls, key=lambda t: ((t[2][1] + t[2][3]) / 2, t[2][0]))
         filas, fila = [], [ls[0]]

@@ -114,6 +114,21 @@ class Maquetacion(Base):
         self.assertIn("reglas propias del motor (OpenDataLoader: desactivado", r.validacion)
 
     @unittest.skipUnless(hay_odl(), "sin OpenDataLoader o sin Java")
+    def test_hueco_de_parrafo_separa_titulo_y_aviso(self):
+        """v1.8.1: OpenDataLoader junta en un titulo "TALLER DE PINTURA" y, un parrafo mas abajo,
+        "PRECAUCIÓN": el hueco vertical los separa y el aviso no se pierde."""
+        pg = ps.Pagina()
+        pg.texto(55, 57, "TALLER DE PINTURA", size=11, negrita=True)
+        pg.texto(76, 82, "PRECAUCIÓN", size=11, negrita=True)
+        for i, t in enumerate(["Para no rayar la mesa de trabajo,", "no use nunca cepillos de metal", "ni productos con arena."]):
+            pg.texto(76, 100 + 12 * i, t, size=9, negrita=True)
+        r = self.convertir([pg])
+        pag = r.pagina(1)
+        self.assertNotIn("PINTURA PRECAUCIÓN", pag)
+        self.assertIn("aviso escrito «PRECAUCIÓN»", pag)
+        self.assertValidacionLimpia(r)
+
+    @unittest.skipUnless(hay_odl(), "sin OpenDataLoader o sin Java")
     def test_validacion_con_opendataloader(self):
         if os.environ.get("PDF_MD_ODL") == "0":
             self.skipTest("OpenDataLoader desactivado")
