@@ -41,6 +41,7 @@ class Maquetacion(Base):
         self.assertIn("hacer reparaciones", pag)
         self.assertNotIn("repara-", pag)
         self.assertValidacionLimpia(r)
+        self.assertIn("Texto desordenado: **0**", r.validacion)   # la palabra unida no es desorden
 
     def test_guion_seguido_de_mayuscula_no_se_toca(self):
         """"Wi-" + "Fi" o "ver-" + "Anexo": la siguiente empieza en mayuscula, no es guionado."""
@@ -58,6 +59,14 @@ class Maquetacion(Base):
         pg.texto(72, 214, "y postventa para todas las herramientas.")
         r = self.convertir([pg])
         self.assertNotIn("prey", r.pagina(1))
+        self.assertValidacionLimpia(r)
+
+    def test_prefijo_suelto_en_ingles_no_se_une(self):
+        pg = ps.Pagina()
+        pg.texto(72, 200, "The workshop offers pre-")
+        pg.texto(72, 214, "and post-sale service for every tool.")
+        r = self.convertir([pg])
+        self.assertNotIn("preand", r.pagina(1))
         self.assertValidacionLimpia(r)
 
     def test_guion_dentro_de_una_celda(self):
@@ -81,6 +90,21 @@ class Maquetacion(Base):
         pag = r.pagina(1)
         self.assertIn("p.ej.", pag)
         self.assertIn("www.ejemplo.org", pag)
+
+    def test_codigos_y_rutas_de_menu_no_se_separan(self):
+        pg = ps.Pagina()
+        pg.texto(72, 200, "Abra Ajustes:Pantalla y anote la pieza Ref.ABC12 en la hoja.")
+        r = self.convertir([pg])
+        pag = r.pagina(1)
+        self.assertIn("Ajustes:Pantalla", pag)
+        self.assertIn("Ref.ABC12", pag)
+
+    def test_titulo_de_una_palabra_con_mayuscula_acentuada(self):
+        pg = ps.Pagina()
+        pg.texto(72, 200, "Àrea", size=14, negrita=True)
+        pg.texto(72, 230, "El banco de trabajo se limpia cada semana con un trapo seco.")
+        r = self.convertir([pg])
+        self.assertRegex(r.pagina(1), r"(?m)^#+ Àrea$")
 
     def test_validacion_sin_opendataloader_dice_por_que(self):
         pg = ps.Pagina()

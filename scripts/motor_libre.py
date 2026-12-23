@@ -78,7 +78,8 @@ ODL_MARGEN_X = 1.5          # pt: el rectangulo de OpenDataLoader es el de las l
 ODL_MARGEN_Y = 0.35         # ... y en vertical, fraccion de la altura de la linea
 ESPACIO_MAX = 1.35          # justificado: el hueco entre trozos no pasa de los espacios de su linea
                             # (uno menor es un espacio normal: "Para lavar" junto a "la   rueda   de")
-FIN_DE_FRASE = re.compile(r"[a-záéíóúñüàèìòùç]{2}[.;:]$")   # "seco." pegado a "Guarde"
+FIN_DE_FRASE = re.compile(r"^[^\W\d_]{2,}[a-záéíóúñüàèìòùçßäëïöâêîôû]{2}\.$")  # "seco." pegado a "Guarde"
+                            # (palabra de 4+ letras: no "Ref.ABC12", "Ajustes:Pantalla" ni "www.x.org")
 VINETAS_LISTA = "•●▪■◦‣∙·-–"
 MARCA_LISTA = re.compile(r"^(?:[%s]|\(?\d{1,3}[.)]|[a-z][.)])$" % re.escape(VINETAS_LISTA))
 CID = re.compile(r"\(cid:\d+\)")    # letra que pdfminer no sabe pasar a Unicode
@@ -276,6 +277,34 @@ def _odl_estructura(path):
     return out, None
 
 
+def _elemento(elems, bb):
+    """Indice del elemento de OpenDataLoader mas pequeno que contiene el centro de `bb`, o None."""
+    cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+    my = ODL_MARGEN_Y * max(bb[3] - bb[1], 0.1)
+    best = None
+    for i, (_, (x0, y0, x1, y1)) in enumerate(elems):
+        if x0 - ODL_MARGEN_X <= cx <= x1 + ODL_MARGEN_X and y0 - my <= cy <= y1 + my:
+            area = (x1 - x0) * (y1 - y0)
+            if best is None or area < best[0]:
+                best = (area, i)
+    return None if best is None else best[1]
+
+
+def _con_odl(blocks, words, elems):
+    """Bloques con OpenDataLoader (reagrupados por sus parrafos) y bloques que no tocan ningun
+    elemento suyo (cabeceras, margenes, lo que no reconoce), que siguen las reglas propias."""
+    fuera = {b["number"] for b in blocks
+             if all(_elemento(elems, ln["bbox"]) is None for ln in b["lines"])}
+    out, out_w = _reagrupar_odl([b for b in blocks if b["number"] not in fuera],
+                                [w for w in words if w[5] not in fuera], elems)
+    if fuera:
+        sin, sin_w = _unir_lineas_justificadas([b for b in blocks if b["number"] in fuera],
+                                               [w for w in words if w[5] in fuera])
+        sin, sin_w = _unir_sangrias(sin, sin_w)
+        out, out_w = sorted(out + sin, key=lambda b: b["number"]), out_w + sin_w
+    return out, out_w
+
+
 def _reagrupar_odl(blocks, words, elems):
     """Junta las lineas segun los parrafos de OpenDataLoader (`elems`: [(tipo, rect de pagina)]).
     Lineas del mismo elemento son un bloque. Trozos de la misma linea (misma altura) del mismo
@@ -296,21 +325,11 @@ def _reagrupar_odl(blocks, words, elems):
                     key=lambda w: w[0])
         return [q[0] - p[2] for k, (p, q) in enumerate(zip(ws, ws[1:]))
                 if q[0] > p[2] and not (k == 0 and MARCA_LISTA.match(p[4]))], ws
-    def elemento(bb):
-        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
-        my = ODL_MARGEN_Y * max(bb[3] - bb[1], 0.1)
-        best = None
-        for i, (_, (x0, y0, x1, y1)) in enumerate(elems):
-            if x0 - ODL_MARGEN_X <= cx <= x1 + ODL_MARGEN_X and y0 - my <= cy <= y1 + my:
-                area = (x1 - x0) * (y1 - y0)
-                if best is None or area < best[0]:
-                    best = (area, i)
-        return None if best is None else best[1]
 
     por_elem = {}                                # elemento -> [(bloque, linea, bbox, tamano)]
     for bi, b in enumerate(blocks):
         for li, ln in enumerate(b["lines"]):
-            e = elemento(ln["bbox"])
+            e = _elemento(elems, ln["bbox"])
             if e is not None:
                 por_elem.setdefault(e, []).append((bi, li, ln["bbox"], max(s["size"] for s in ln["spans"])))
     links, block_links, tipos = [], [], {}
@@ -349,14 +368,12 @@ def _reagrupar_odl(blocks, words, elems):
                     marca0 = bool(ws and MARCA_LISTA.match(ws[0][4]) and not g)
             entre = [(bordes[k + 1][0] - bordes[k][1], k == 0 and marca0) for k in range(len(fila) - 1)]
             ref = sorted(internos + [g for g, m in entre if not m])
-            if not ref:
-                continue
-            med = ref[len(ref) // 2]
+            med = ref[len(ref) // 2] if ref else 0
             h = max(fila[0][2][3] - fila[0][2][1], 0.1)
             for (gap, marca), a, c in zip(entre, fila, fila[1:]):
                 if gap < -1:
                     continue
-                if marca or gap <= (JUSTIFY_GAP_LLENA * h if len(ref) == 1 else ESPACIO_MAX * med):
+                if marca or ref and gap <= (JUSTIFY_GAP_LLENA * h if len(ref) == 1 else ESPACIO_MAX * med):
                     links.append(((a[0], a[1]), (c[0], c[1])))
     return _fusionar(blocks, words, links, block_links, tipos)
 
@@ -814,7 +831,7 @@ class Page:
                 blocks.append({"type": 0, "number": bno, "bbox": box(tb), "lines": lines})
         elems = self.parent._odl_pagina(self.number, pl, H, mx0, my0, self._off) if blocks else None
         if elems:
-            blocks, words = _reagrupar_odl(blocks, words, elems)
+            blocks, words = _con_odl(blocks, words, elems)
         else:
             blocks, words = _unir_lineas_justificadas(blocks, words)
             blocks, words = _unir_sangrias(blocks, words)
@@ -1101,8 +1118,9 @@ class Document:
 
     def _odl_pagina(self, i, pl, H, mx0, my0, off):
         """Elementos de OpenDataLoader de la pagina i en coordenadas de la pagina, o None (sin
-        OpenDataLoader o pagina girada: sus coordenadas no se han comprobado)."""
-        if (pl.rotation or 0) % 360:
+        OpenDataLoader, pagina girada u origen distinto de (0, 0): sus coordenadas no se han
+        comprobado)."""
+        if (pl.rotation or 0) % 360 or any(pl.mediabox[:2]):   # coordenadas no comprobadas
             return None
         if self._odl is None:                   # solo al llegar a la primera pagina con texto
             odl, motivo = _odl_estructura(self.name)
