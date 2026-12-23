@@ -79,7 +79,8 @@ ODL_MARGEN_Y = 0.35         # ... y en vertical, fraccion de la altura de la lin
 ESPACIO_MAX = 1.35          # justificado: el hueco entre trozos no pasa de los espacios de su linea
                             # (uno menor es un espacio normal: "Para lavar" junto a "la   rueda   de")
 FIN_DE_FRASE = re.compile(r"[a-záéíóúñüàèìòùç]{2}[.;:]$")   # "seco." pegado a "Guarde"
-MARCA_LISTA = re.compile(r"^(?:[•●▪■◦‣∙·\-–]|\(?\d{1,3}[.)]|[a-z][.)])$")
+VINETAS_LISTA = "•●▪■◦‣∙·-–"
+MARCA_LISTA = re.compile(r"^(?:[%s]|\(?\d{1,3}[.)]|[a-z][.)])$" % re.escape(VINETAS_LISTA))
 CID = re.compile(r"\(cid:\d+\)")    # letra que pdfminer no sabe pasar a Unicode
 GLIFO_DESCONOCIDO = "\u27e6?\u27e7"  # "⟦?⟧": dibujo de una fuente sin letra conocida (no se inventa)
 
@@ -314,32 +315,16 @@ def _reagrupar_odl(blocks, words, elems):
                 por_elem.setdefault(e, []).append((bi, li, ln["bbox"], max(s["size"] for s in ln["spans"])))
     links, block_links, tipos = [], [], {}
     for e, ls in por_elem.items():
-        cuenta = {}
         for bi, *_ in ls:
-            cuenta[bi] = cuenta.get(bi, 0) + 1
-        for bi in cuenta:
             tipos.setdefault(bi, elems[e][0])
         # las lineas de un parrafo van una debajo de otra y se solapan en horizontal: si
         # OpenDataLoader junta lineas de dos columnas, cada columna queda en su bloque
-        grupo = list(range(len(ls)))
-
-        def raiz(k):
-            while grupo[k] != k:
-                grupo[k] = grupo[grupo[k]]
-                k = grupo[k]
-            return k
         for i in range(len(ls)):
             for j in range(i + 1, len(ls)):
                 a, c = ls[i][2], ls[j][2]
-                if min(a[2], c[2]) - max(a[0], c[0]) >= 0.5 * min(a[2] - a[0], c[2] - c[0]):
-                    grupo[raiz(i)] = raiz(j)
-        lider = {}
-        for k, t in enumerate(ls):
-            bi = t[0]
-            g = raiz(k)
-            if g in lider and lider[g] != bi:
-                block_links.append((lider[g], bi))
-            lider.setdefault(g, bi)
+                if (ls[i][0] != ls[j][0]
+                        and min(a[2], c[2]) - max(a[0], c[0]) >= 0.5 * min(a[2] - a[0], c[2] - c[0])):
+                    block_links.append((ls[i][0], ls[j][0]))
         ls = sorted(ls, key=lambda t: ((t[2][1] + t[2][3]) / 2, t[2][0]))
         filas, fila = [], [ls[0]]
         for a, c in zip(ls, ls[1:]):
@@ -354,18 +339,15 @@ def _reagrupar_odl(blocks, words, elems):
             if len(fila) < 2:
                 continue
             fila.sort(key=lambda t: t[2][0])
-            internos, primeras, bordes = [], [], []
-            for k, t in enumerate(fila):
+            internos, bordes = [], []
+            for t in fila:
                 g, ws = espacios(t[0], t[1])
                 internos += g
-                primeras.append(ws[0][4] if ws else "")
                 # de palabra a palabra: la caja de la linea incluye el espacio final ("palabra ")
                 bordes.append((ws[0][0], ws[-1][2]) if ws else (t[2][0], t[2][2]))
-            entre = []
-            for k, (a, c) in enumerate(zip(fila, fila[1:])):
-                gap = bordes[k + 1][0] - bordes[k][1]
-                marca = k == 0 and MARCA_LISTA.match(primeras[0] or "") and not espacios(a[0], a[1])[0]
-                entre.append((gap, marca))
+                if t is fila[0]:                 # primer trozo que es solo una marca de lista
+                    marca0 = bool(ws and MARCA_LISTA.match(ws[0][4]) and not g)
+            entre = [(bordes[k + 1][0] - bordes[k][1], k == 0 and marca0) for k in range(len(fila) - 1)]
             ref = sorted(internos + [g for g, m in entre if not m])
             if not ref:
                 continue
@@ -374,8 +356,7 @@ def _reagrupar_odl(blocks, words, elems):
             for (gap, marca), a, c in zip(entre, fila, fila[1:]):
                 if gap < -1:
                     continue
-                if (marca or len(ref) == 1 and gap <= JUSTIFY_GAP_LLENA * h
-                        or len(ref) > 1 and gap <= ESPACIO_MAX * med):
+                if marca or gap <= (JUSTIFY_GAP_LLENA * h if len(ref) == 1 else ESPACIO_MAX * med):
                     links.append(((a[0], a[1]), (c[0], c[1])))
     return _fusionar(blocks, words, links, block_links, tipos)
 
@@ -445,7 +426,7 @@ def _unir_sangrias(blocks, words):
         ln0 = primera(c)
         h = max(ln0["bbox"][3] - ln0["bbox"][1], 0.1)
         t0 = "".join(s["text"] for s in ln0["spans"]).lstrip()
-        if not t0 or t0[0] in "•●▪■◦‣∙·-–" or re.match(r"\d+[.)]\s", t0):
+        if not t0 or t0[0] in VINETAS_LISTA or re.match(r"\d+[.)]\s", t0):
             continue
         ini = bisect.bisect_left(claves, c["bbox"][1] - SANGRIA_HUECO * h - 0.3 * h)
         fin = bisect.bisect_right(claves, c["bbox"][1] + 0.3 * h)
@@ -831,7 +812,7 @@ class Page:
                     lines.append({"bbox": box(tl), "spans": spans, "dir": (1, 0), "wmode": 0, "_lno": lno})
             if lines:
                 blocks.append({"type": 0, "number": bno, "bbox": box(tb), "lines": lines})
-        elems = self.parent._odl_pagina(self.number, pl, H, mx0, my0)
+        elems = self.parent._odl_pagina(self.number, pl, H, mx0, my0, self._off) if blocks else None
         if elems:
             blocks, words = _reagrupar_odl(blocks, words, elems)
         else:
@@ -1118,17 +1099,16 @@ class Document:
         self._odl = None           # parrafos de OpenDataLoader por pagina (se leen una vez)
         self.estructura = None     # "OpenDataLoader" o por que no se ha usado
 
-    def _odl_pagina(self, i, pl, H, mx0, my0):
+    def _odl_pagina(self, i, pl, H, mx0, my0, off):
         """Elementos de OpenDataLoader de la pagina i en coordenadas de la pagina, o None (sin
         OpenDataLoader o pagina girada: sus coordenadas no se han comprobado)."""
-        if self._odl is None:
-            self._odl, motivo = _odl_estructura(self.name)
-            self.estructura = "OpenDataLoader" if self._odl is not None else motivo
-            if self._odl is None:
-                self._odl = {}
         if (pl.rotation or 0) % 360:
             return None
-        ox, oy = self._pages[i]._off if self._pages[i] is not None else (0, 0)
+        if self._odl is None:                   # solo al llegar a la primera pagina con texto
+            odl, motivo = _odl_estructura(self.name)
+            self.estructura = motivo or "OpenDataLoader"
+            self._odl = odl or {}
+        ox, oy = off
         return [(t, (x0 + mx0 - ox, H - y1 + my0 - oy, x1 + mx0 - ox, H - y0 + my0 - oy))
                 for t, (x0, y0, x1, y1) in self._odl.get(i, ())] or None
 

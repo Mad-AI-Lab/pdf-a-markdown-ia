@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -84,15 +85,8 @@ class Maquetacion(Base):
     def test_validacion_sin_opendataloader_dice_por_que(self):
         pg = ps.Pagina()
         pg.texto(72, 200, "Texto corto de prueba para la validacion.")
-        antes = os.environ.get("PDF_MD_ODL")
-        os.environ["PDF_MD_ODL"] = "0"
-        try:
+        with mock.patch.dict(os.environ, {"PDF_MD_ODL": "0"}):
             r = self.convertir([pg])
-        finally:
-            if antes is None:
-                os.environ.pop("PDF_MD_ODL")
-            else:
-                os.environ["PDF_MD_ODL"] = antes
         self.assertIn("reglas propias del motor (OpenDataLoader: desactivado", r.validacion)
 
     @unittest.skipUnless(hay_odl(), "sin OpenDataLoader o sin Java")
