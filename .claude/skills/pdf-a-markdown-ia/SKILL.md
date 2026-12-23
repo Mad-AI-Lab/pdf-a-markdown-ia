@@ -48,7 +48,7 @@ python scripts/pdf_to_md.py "input/manual.pdf" --out "D:/destination"
 
 Compare both engines: `python scripts/comparar_motores.py "<folder with PDFs>"` (needs `pymupdf` and `psutil`).
 
-Optional: with `opendataloader-pdf==2.7.0` (Apache-2.0) and Java 11+ (PATH or `JAVA_HOME`), the `libre` engine takes paragraph and heading boundaries from OpenDataLoader. Without them, or with `PDF_MD_ODL=0`, it uses its own rules. `_validacion.md` says which one was used. If it says a piece is missing, show the user the command it prints.
+Optional: with `opendataloader-pdf==2.7.0` (Apache-2.0) and Java 11+ (PATH or `JAVA_HOME`), the `libre` engine takes paragraph and heading boundaries from OpenDataLoader. Java is stopped after 60 s (`PDF_MD_ODL_TIMEOUT`). Without them, or with `PDF_MD_ODL=0`, it uses its own rules. `_validacion.md` says which one was used. If it says a piece is missing, show the user the command it prints.
 
 ### Dependencies (all free, no sign-up)
 - **The scripts never install anything by themselves.** If something is missing they stop (or warn) and print the exact command. Show that command to the user and let them run it (or approve it): do not install packages or programs on your own.

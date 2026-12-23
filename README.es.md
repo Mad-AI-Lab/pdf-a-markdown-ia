@@ -37,7 +37,7 @@ OCR (opcional, solo para escaneados):
 | macOS | `brew install tesseract` |
 | Linux | `sudo apt install tesseract-ocr` |
 
-Mejores párrafos y títulos (opcional): `pip install opendataloader-pdf==2.7.0` (Apache-2.0) y Java 11+ en el PATH o en `JAVA_HOME`. El motor por defecto toma entonces los límites de párrafos y títulos de [OpenDataLoader PDF](https://github.com/opendataloader-project/opendataloader-pdf) y mantiene sus propias comprobaciones (líneas justificadas, columnas, guiones, cobertura). Sin él, o con `PDF_MD_ODL=0`, usa sus reglas propias; `_validacion.md` dice cuál se ha usado.
+Mejores párrafos y títulos (opcional): `pip install opendataloader-pdf==2.7.0` (Apache-2.0) y Java 11+ en el PATH o en `JAVA_HOME`. El motor por defecto toma entonces los límites de párrafos y títulos de [OpenDataLoader PDF](https://github.com/opendataloader-project/opendataloader-pdf) y mantiene sus propias comprobaciones (líneas justificadas, columnas, guiones, cobertura). Si Java tarda más de 60 s (`PDF_MD_ODL_TIMEOUT`), se para. Sin él, o con `PDF_MD_ODL=0`, usa sus reglas propias; `_validacion.md` dice cuál se ha usado.
 
 Los scripts **nunca instalan nada por su cuenta**: si falta algo, se paran (o avisan) y dicen el comando exacto. Los idiomas del OCR se descargan a `tessdata/` desde una versión fija del repositorio oficial y solo se guardan si su huella SHA-256 coincide.
 

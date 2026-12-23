@@ -129,6 +129,24 @@ class Maquetacion(Base):
         self.assertValidacionLimpia(r)
 
     @unittest.skipUnless(hay_odl(), "sin OpenDataLoader o sin Java")
+    def test_java_que_tarda_demasiado_se_para(self):
+        """v1.8.2: si OpenDataLoader pasa del tiempo maximo, se para y siguen las reglas propias."""
+        if os.environ.get("PDF_MD_ODL") == "0":
+            self.skipTest("OpenDataLoader desactivado")
+        pg = ps.Pagina()
+        pg.texto(72, 200, "Texto corto de prueba para la validacion.")
+        with mock.patch.dict(os.environ, {"PDF_MD_ODL_TIMEOUT": "0.01"}):
+            r = self.convertir([pg])
+        self.assertIn("reglas propias del motor (OpenDataLoader: tardaba mas de 0.01 s", r.validacion)
+        self.assertValidacionLimpia(r)
+
+    def test_tiempo_maximo_de_java(self):
+        import motor_libre as ml
+        for valor, esperado in (("30", 30.0), ("0", ml.ODL_TIEMPO), ("-5", ml.ODL_TIEMPO), ("mucho", ml.ODL_TIEMPO)):
+            with mock.patch.dict(os.environ, {"PDF_MD_ODL_TIMEOUT": valor}):
+                self.assertEqual(ml._odl_tiempo(), esperado)
+
+    @unittest.skipUnless(hay_odl(), "sin OpenDataLoader o sin Java")
     def test_validacion_con_opendataloader(self):
         if os.environ.get("PDF_MD_ODL") == "0":
             self.skipTest("OpenDataLoader desactivado")

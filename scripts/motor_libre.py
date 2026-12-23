@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -73,6 +74,8 @@ SANGRIA_HUECO = 0.5         # ... y pegada a la linea de arriba (hueco <= 0.5 x 
 # justificadas, sangrias, listas). Sus parrafos sirven de plano para juntar las lineas que
 # pdfminer parte. Sin el paquete o sin Java, el motor sigue con sus propias reglas.
 ODL_PAQUETE = "opendataloader-pdf==2.7.0"
+ODL_TIEMPO = 60.0          # s: si Java no acaba (PDF raro), se para y siguen las reglas propias
+                            # (un manual de 565 paginas tarda ~6 s; cambia con PDF_MD_ODL_TIMEOUT)
 ODL_TIPOS = {"paragraph", "heading", "list item", "caption"}    # elementos con texto
 ODL_SALTO = 0.8            # hueco vertical (x alto de letra) desde el que dos lineas son otro parrafo
 ODL_MARGEN_X = 1.5          # pt: el rectangulo de OpenDataLoader es el de las letras, algo justo
@@ -239,6 +242,15 @@ def _fusionar(blocks, words, links, block_links=(), tipos=None):
     return out, new_words
 
 
+def _odl_tiempo():
+    """Tiempo maximo de OpenDataLoader en segundos (PDF_MD_ODL_TIMEOUT si es un numero > 0)."""
+    try:
+        t = float(os.environ.get("PDF_MD_ODL_TIMEOUT", ODL_TIEMPO))
+    except ValueError:
+        return ODL_TIEMPO
+    return t if t > 0 else ODL_TIEMPO
+
+
 def _odl_estructura(path):
     """({pagina 0..: [(tipo, (x0, y0, x1, y1))]}, None) con los parrafos, titulos y elementos de
     lista de OpenDataLoader en coordenadas del PDF (y hacia arriba), o (None, motivo)."""
@@ -254,13 +266,16 @@ def _odl_estructura(path):
         if not (home and exe.is_file()):
             return None, "falta Java 11+ (en el PATH o en JAVA_HOME)"
         os.environ["PATH"] = str(exe.parent) + os.pathsep + os.environ.get("PATH", "")
+    tiempo = _odl_tiempo()
     with tempfile.TemporaryDirectory(prefix="pdfmd-odl-") as tmp:
         entrada = Path(tmp) / "entrada.pdf"      # ruta ASCII: Java puede fallar con acentos o simbolos
         try:
             shutil.copyfile(path, entrada)
             odl.convert(input_path=str(entrada), output_dir=tmp, format="json", quiet=True,
-                        image_output="off")
+                        image_output="off", timeout=tiempo)   # al pasarse, mata Java
             data = json.loads((Path(tmp) / "entrada.json").read_text(encoding="utf-8"))
+        except subprocess.TimeoutExpired:
+            return None, f"tardaba mas de {tiempo:g} s y se ha parado"
         except Exception as e:
             return None, f"no ha podido leer el PDF ({type(e).__name__})"
     out = {}
