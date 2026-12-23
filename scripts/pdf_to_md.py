@@ -304,7 +304,8 @@ def words_of(text):
 
 
 GUION_FIN = re.compile(r"[^\W\d_]-$")      # "in-" al final de una linea
-CONJUNCION = {"y", "o", "e", "u", "ni"}    # "pre- y postventa": prefijo suelto, no corte de linea
+# "pre- y postventa", "pre- and post-sale", "Ein- und Ausgang": prefijo suelto, no corte de linea
+CONJUNCION = {"y", "o", "e", "u", "ni", "i", "and", "or", "und", "oder", "bis", "et", "ou", "en", "of"}
 GUION_CELDA = re.compile(r"(\S*[^\W\d_])-\s+(\S+)")
 
 
@@ -2161,7 +2162,19 @@ def list_drops(seq):
     return drops
 
 
-def order_score(blocks, cont_pairs):
+def expandir_guiones(tokens, guiones):
+    """Vuelve a partir las palabras unidas por guionado ("reparaciones" -> "repara-", "ciones")
+    para comparar con los pares de palabras del PDF, que las tiene cortadas."""
+    pend = {}
+    for a, c, junta in guiones:
+        pend.setdefault(junta, []).append((a, c))
+    out = []
+    for t in tokens:
+        out += pend[t].pop(0) if pend.get(t) else (t,)
+    return out
+
+
+def order_score(blocks, cont_pairs, guiones=()):
     """Desorden de un orden de bloques, medido como en la validacion: lineas que deberian seguir
     juntas y no lo hacen + listas numeradas que bajan (1, 10, 2, 11...)."""
     flat, nums = [], []
@@ -2171,6 +2184,7 @@ def order_score(blocks, cont_pairs):
             nums += item_numbers(md_plain("\n".join(b["md"])))
         else:
             flat.append("\0")            # tabla o figura en medio: corta la continuidad
+    flat = expandir_guiones(flat, guiones)
     have = Counter(zip(flat, flat[1:]))
     return sum(max(0, n - have[p]) for p, n in Counter(cont_pairs).items()) + list_drops(nums)
 
@@ -2427,7 +2441,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             # (salvo que tenga forma de titulo: todo en mayusculas o con numero de apartado)
             n_letras, mayus = len(re.findall(r"[^\W\d_]", raw_all)), raw_all.upper() == raw_all
             forma_titulo = (mayus and n_letras >= 3
-                            or re.match(r"\d{1,2}(\.\d{1,2})*\.?\s+[A-ZÁÉÍÓÚÑÜ]", raw_all))
+                            or (m := re.match(r"\d{1,2}(\.\d{1,2})*\.?\s+([^\W\d_])", raw_all)) and m.group(2).isupper())
             texto_odl = b.get("_odl") in ("paragraph", "list item", "caption") and not forma_titulo
             # "ADVERTENCIA Lea estas instrucciones...": palabra de aviso + frase = un aviso
             # escrito, no un titulo ("ADVERTENCIAS DE SEGURIDAD", en mayusculas, si es seccion)
@@ -2435,7 +2449,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                            and notice_start(raw_all, True) is None
                            and FIRST_WORD_RE.match(raw_all).group(2) not in DASHES)   # "WARNINGS – Safety…"
             is_head = (len(raw_all) <= 120 and not frase_aviso
-                       and not re.fullmatch(r"[^\W\d_A-ZÁÉÍÓÚÑÜ]+", raw_all.strip()) and n_letras >= 2
+                       and not (raw_all.strip().isalpha() and raw_all.strip().islower()) and n_letras >= 2
                        and raw_all.lstrip()[:1] not in BULLETS + VINETAS + "-"
                        and not re.search(r"\.{5,}|…{2,}", raw_all)) and (   # no lineas de indice con puntos
                 avg >= body_size * 1.18 or (all_bold and len(kept_raw) == 1 and avg >= body_size * 0.98
@@ -2473,11 +2487,11 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         # el corte por columnas mezcla a veces columnas de bloques cortos (avisos en varios idiomas):
         # si el orden en que el PDF escribe el texto deja menos desorden, se usa ese
         if pdfium_doc is not None and len(blocks) > 1:
-            score = order_score(blocks, cont_pairs)
+            score = order_score(blocks, cont_pairs, guiones)
             pts = stream_positions(pdfium_doc, pno - 1) if score else None
             if pts:
                 alt = stream_order(blocks, pts)
-                if order_score(alt, cont_pairs) < score:
+                if order_score(alt, cont_pairs, guiones) < score:
                     blocks = alt
                     stream_pages.append(pno)
         for f in overlays:
@@ -2843,7 +2857,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 escritas[c] += 1
         # se cuentan las veces: si el mismo par sale dos veces en el PDF ("left front cabinet"
         # en dos elementos de una leyenda), una aparicion correcta no debe tapar la otra rota
-        fw = written_flat.get(pno, "").split()
+        fw = expandir_guiones(written_flat.get(pno, "").split(), guiones)
         have = Counter(zip(fw, fw[1:]))
         cont_need, line_need = Counter(cont_pairs), Counter(pairs)
         cont_miss, line_miss = Counter(), Counter()
