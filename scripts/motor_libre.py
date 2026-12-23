@@ -60,6 +60,7 @@ JUSTIFY_GAP_RATIO = 1.35    # trozos de una linea justificada: hueco <= 1.35 x h
 JUSTIFY_GAP_MAX = 1.2       # ... y nunca mas de 1.2 x la altura de la letra (columnas: no se unen)
 JUSTIFY_GAP_LAST = 1.15     # entre dos palabras sueltas: <= 1.15 x el hueco anterior de esa linea
 JUSTIFY_GAP_COLUMNA = 2.5   # trozos DENTRO de una columna justificada: hueco <= 2.5 x la altura
+JUSTIFY_GAP_LLENA = 5.0     # ... o <= 5 x la altura si los trozos llenan la columna hasta su borde
 SANGRIA_MAX = 2.5           # continuacion sangrada de un elemento de lista: sangria <= 2.5 x la altura
 SANGRIA_HUECO = 0.5         # ... y pegada a la linea de arriba (hueco <= 0.5 x la altura)
 CID = re.compile(r"\(cid:\d+\)")    # letra que pdfminer no sabe pasar a Unicode
@@ -115,7 +116,8 @@ def _unir_lineas_justificadas(blocks, words):
             else:
                 limit = JUSTIFY_GAP_RATIO * 0.35 * p[6]
             if 0 < gap and (gap <= limit and gap <= JUSTIFY_GAP_MAX * p[6]
-                            or gap <= JUSTIFY_GAP_COLUMNA * p[6] and _en_columna(columnas, p, q)):
+                            or gap <= JUSTIFY_GAP_COLUMNA * p[6] and _en_columna(columnas, p, q)
+                            or gap <= JUSTIFY_GAP_LLENA * p[6] and _llena_columna(columnas, grupo, p, q)):
                 links.append(((p[0], p[1]), (q[0], q[1])))
                 last = gap
             else:
@@ -216,6 +218,22 @@ def _en_columna(columnas, p, q):
     sea grande; dos columnas no se unen (la otra queda fuera del ancho)."""
     y = (p[4] + p[5]) / 2
     return any(x0 - 1 <= p[2] and q[3] <= x1 + 1 and y0 <= y <= y1 for x0, y0, x1, y1 in columnas)
+
+
+def _llena_columna(columnas, grupo, p, q):
+    """Los trozos de la linea que caben en la columna de p y q la llenan: el primero empieza en su
+    borde izquierdo (con la sangria de una lista, o sobresaliendo como el numero "1." de una
+    sangria francesa) y el ultimo acaba en el derecho. Es una linea justificada con muy pocas
+    palabras ("enciende   la   luz"): sus huecos son enormes, pero no son dos columnas."""
+    y = (p[4] + p[5]) / 2
+    margen = SANGRIA_MAX * p[6]
+    for x0, y0, x1, y1 in columnas:
+        if not (x0 - margen <= p[2] and q[3] <= x1 + 1 and y0 <= y <= y1):
+            continue
+        dentro = [g for g in grupo if x0 - margen <= g[2] and g[3] <= x1 + 1]
+        if abs(dentro[0][2] - x0) <= margen and dentro[-1][3] >= x1 - 1.5:
+            return True
+    return False
 
 
 def _unir_sangrias(blocks, words):
