@@ -305,13 +305,18 @@ def words_of(text):
 
 GUION_FIN = re.compile(r"[^\W\d_]-$")      # "in-" al final de una linea
 CONJUNCION = {"y", "o", "e", "u", "ni"}    # "pre- y postventa": prefijo suelto, no corte de linea
-GUION_CELDA = re.compile(r"(\S*[^\W\d_])-\s+([a-záéíóúñüàèìòùçß]\S*)")
+GUION_CELDA = re.compile(r"(\S*[^\W\d_])-\s+(\S+)")
+
+
+def es_corte(siguiente):
+    """Tras "pala-", la palabra que sigue completa el corte si va en minuscula y no es una conjuncion."""
+    return siguiente[:1].islower() and siguiente not in CONJUNCION
 
 
 def unir_guiones_celda(texto, unidas):
     """En una celda las lineas ya van unidas con espacio: "pul- sando" -> "pulsando"."""
     def junta(m):
-        if m.group(2) in CONJUNCION:
+        if not es_corte(m.group(2)):
             return m.group(0)
         wa, wc, wj = words_of(m.group(1) + "-"), words_of(m.group(2)), words_of(m.group(1) + m.group(2))
         if wa and wc and wj:
@@ -326,16 +331,14 @@ def unir_guiones(md, raw, rects):
     `raw` (mismas lineas, en Markdown y en texto) y quita las lineas que se quedan vacias.
     Devuelve [(trozo 1, trozo 2, palabra unida)] para la validacion."""
     unidas = []
-    i = 0
-    while i < len(raw) - 1:
+    for i in range(len(raw) - 1):
         a, c = raw[i].rstrip(), raw[i + 1].lstrip()
         ma, mc = md[i].rstrip(), md[i + 1].lstrip()
         cola = "**" if ma.endswith("**") else ""
         cabeza = "**" if mc.startswith("**") else ""
         ma2, mc2 = ma[:len(ma) - len(cola)], mc[len(cabeza):]
-        if (GUION_FIN.search(a) and c[:1].islower() and ma2.endswith("-") and mc2[:1].islower()
-                and c.split(" ", 1)[0] not in CONJUNCION):
-            primera, _, resto = c.partition(" ")
+        primera, _, resto = c.partition(" ")
+        if GUION_FIN.search(a) and es_corte(primera) and ma2.endswith("-") and mc2[:1].islower():
             mprimera, _, mresto = mc2.partition(" ")
             wa, wc = words_of(a), words_of(primera)
             if wa and wc:
@@ -345,7 +348,6 @@ def unir_guiones(md, raw, rects):
             raw[i], raw[i + 1] = a[:-1] + primera, resto
             md[i] = ma2[:-1] + mprimera + cola
             md[i + 1] = (cabeza + mresto) if mresto.strip("* ") else ""
-        i += 1
     keep = [k for k in range(len(raw)) if raw[k].strip()]
     md[:], raw[:], rects[:] = [md[k] for k in keep], [raw[k] for k in keep], [rects[k] for k in keep]
     return unidas
@@ -2423,16 +2425,17 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             # se deduce por la negrita no lo es si OpenDataLoader lo lee como parrafo o lista;
             # con letra mas grande que el texto si lo es (OpenDataLoader no siempre lo ve)
             # (salvo que tenga forma de titulo: todo en mayusculas o con numero de apartado)
-            forma_titulo = (raw_all.upper() == raw_all and len(re.findall(r"[^\W\d_]", raw_all)) >= 3
+            n_letras, mayus = len(re.findall(r"[^\W\d_]", raw_all)), raw_all.upper() == raw_all
+            forma_titulo = (mayus and n_letras >= 3
                             or re.match(r"\d{1,2}(\.\d{1,2})*\.?\s+[A-ZÁÉÍÓÚÑÜ]", raw_all))
             texto_odl = b.get("_odl") in ("paragraph", "list item", "caption") and not forma_titulo
             # "ADVERTENCIA Lea estas instrucciones...": palabra de aviso + frase = un aviso
             # escrito, no un titulo ("ADVERTENCIAS DE SEGURIDAD", en mayusculas, si es seccion)
-            frase_aviso = (notice_word(raw_all) and n_words(raw_all) > 1 and raw_all.upper() != raw_all
+            frase_aviso = (notice_word(raw_all) and n_words(raw_all) > 1 and not mayus
                            and notice_start(raw_all, True) is None
                            and FIRST_WORD_RE.match(raw_all).group(2) not in DASHES)   # "WARNINGS – Safety…"
             is_head = (len(raw_all) <= 120 and not frase_aviso
-                       and not re.fullmatch(r"[^\W\d_A-ZÁÉÍÓÚÑÜ]+", raw_all.strip()) and len(re.findall(r"[^\W\d_]", raw_all)) >= 2
+                       and not re.fullmatch(r"[^\W\d_A-ZÁÉÍÓÚÑÜ]+", raw_all.strip()) and n_letras >= 2
                        and raw_all.lstrip()[:1] not in BULLETS + VINETAS + "-"
                        and not re.search(r"\.{5,}|…{2,}", raw_all)) and (   # no lineas de indice con puntos
                 avg >= body_size * 1.18 or (all_bold and len(kept_raw) == 1 and avg >= body_size * 0.98
@@ -2883,6 +2886,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
     coverage = 100.0 if total == 0 else 100 * (total - missing_total) / total
 
     broken = [it["file"] for it in items if not (out / it["file"]).exists()]
+    estructura = getattr(doc, "estructura", None)
     val = [f"# Validación · {pdf_path.name}", "",
            f"- Cobertura de palabras: **{coverage:.2f} %** ({total - missing_total}/{total})",
            f"- Palabras duplicadas: **{dup_total}**",
@@ -2890,9 +2894,9 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
            f"- Texto desordenado: **{cont_bad + list_bad}** · saltos de línea rotos: {cont_bad} de {cont_total}"
            f" · listas numeradas fuera de orden: {list_bad}",
            f"- Párrafos y títulos: "
-           + ("reconstruidos con OpenDataLoader" if getattr(doc, "estructura", None) == "OpenDataLoader"
-              else f"reglas propias del motor (OpenDataLoader: {doc.estructura})"
-              if getattr(doc, "estructura", None) else "reglas propias del motor"),
+           + ("reconstruidos con OpenDataLoader" if estructura == "OpenDataLoader"
+              else f"reglas propias del motor (OpenDataLoader: {estructura})"
+              if estructura else "reglas propias del motor"),
            *([f"- Orden de lectura tomado del PDF (el corte por columnas mezclaba el texto): "
               + ", ".join(f"p{p}" for p in stream_pages)] if stream_pages else []),
            f"- Referencias rotas: **{len(broken)}**" + (": " + ", ".join(broken) if broken else ""),
