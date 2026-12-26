@@ -20,7 +20,7 @@ os.environ["PDF_MD_MOTOR"] = "libre"
 import pdf_sintetico as ps  # noqa: E402
 import pdf_to_md as conv  # noqa: E402
 from revisor import revisar_pagina  # noqa: E402
-from test_avisos_y_orden import Base  # noqa: E402
+from test_avisos_y_orden import ROJO, Base, caja_aviso  # noqa: E402
 from test_dibujos_con_texto import dibujo, marco  # noqa: E402
 
 FRASES = ["Llene el bote azul con agua limpia del grifo.",
@@ -84,11 +84,12 @@ class TrazosQueNoSeVen(Base):
     def test_titulo_sobre_un_rectangulo_blanco_es_texto(self):
         pg = ps.Pagina()
         pg.rect(50, 60, 300, 40, (1, 1, 1))
-        pg.texto(60, 85, "Limpieza de la jarra azul", size=14, negrita=True)
+        pg.texto(60, 85, "1", size=14, negrita=True)
+        pg.texto(90, 85, "Limpieza de la jarra azul", size=14, negrita=True)
         pg.texto(60, 130, FRASES[0])
         md = self.convertir([pg]).pagina(1)
         self.assertEqual(pie_de_figura(md), [])
-        self.assertRegex(md, r"#+ Limpieza de la jarra azul")
+        self.assertRegex(md, r"#+ (1 +)?Limpieza de la jarra azul")
 
     def test_dibujo_visible_con_su_explicacion_dentro_no_cambia(self):
         pg = ps.Pagina()
@@ -191,6 +192,19 @@ class TitulosDeAviso(Base):
         self.assertEqual(self.convertir([pg]).manifest["callouts"], [])
 
 
+class AvisoSobreUnFondo(Base):
+    def test_la_imagen_de_fondo_no_adelanta_el_aviso(self):
+        pg = ps.Pagina()
+        marco(pg, 20, 20, 555, 800)
+        dibujo(pg, 60, 600, columnas=60, filas=8)
+        pieza(pg, 60, 560)
+        pg.texto(60, 100, "Llene la jarra azul hasta la raya.")
+        caja_aviso(pg, 60, 390, 480, 60, ROJO, ["No toque nunca la base caliente de la jarra.",
+                                                "Espere diez minutos antes de guardarla."])
+        md = self.convertir([pg]).pagina(1)
+        self.assertLess(md.index("Llene la jarra azul"), md.index("*⚠ p001-a1"))
+
+
 COLUMNAS = [["Lave la jarra azul con agua", "templada y un poco de jabón", "suave antes de usarla."],
             ["Ponga la base sobre una mesa", "firme, lejos del borde y de", "cualquier cortina larga."],
             ["Conecte el cable gris a la", "base y espere a que la luz", "verde deje de parpadear."]]
@@ -245,6 +259,11 @@ class RevisorFrases(unittest.TestCase):
 
     def test_frase_dentro_de_un_dibujo_se_marca(self):
         self.assertIn("frase_en_dibujo", self.tipos("A | llene el bote azul con agua limpia del"))
+
+    def test_titulo_de_aviso_en_minuscula_no_es_un_titulo_raro(self):
+        for t, raro in (("tengA cuidAdo", False), ("la jarra azul", True)):
+            dudas = [x for x, _ in revisar_pagina(f"#### {t}\n", lambda s: conv.notice_start(s, True))[2]]
+            self.assertEqual("titulo_raro" in dudas, raro, t)
 
     def test_rotulos_normales_no_se_marcan(self):
         self.assertNotIn("frase_en_dibujo", self.tipos("Tapa verde | Rueda de la base | 12 mm | COOLANT"))

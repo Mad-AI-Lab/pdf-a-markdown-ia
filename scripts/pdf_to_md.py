@@ -1076,6 +1076,8 @@ def _drop_hidden(page, drawings, r, words, ink):
     if not prose:
         return [r], []
     seen = [v for v in (ink.visible(d) for d in drawings if center_in(pymupdf.Rect(d["rect"]), r)) if v]
+    if not seen:
+        return [], []
     if all(_is_border(v["rect"], r) for v in seen):
         return ([r], []) if _has_columns(words, r) else ([], [])
     # recuadro con un parrafo (y como mucho su icono) al lado de otros dibujos: tambien es texto
@@ -1164,10 +1166,10 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
                 if any(overlap_ratio(r, t) > 0.5 for t in tables_rects):  # rejilla de tabla
                     continue
                 vec.extend(_split_joined(page, drawings, r, words))
-            joined, vec = merge_rects(vec), []
-            for r in joined:
+            parts, vec = vec, []
+            for r in merge_rects(parts):
                 seen, marks = _drop_hidden(page, drawings, r, words, ink)
-                vec.extend(seen)
+                vec.extend([p for p in parts if r.contains(p)] if seen == [r] else seen)
                 small.extend(marks)
     except Exception as e:  # versiones antiguas sin cluster_drawings
         warnings.append(f"p{pno}: no se pudieron agrupar dibujos vectoriales ({e})")
@@ -2700,7 +2702,9 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         blocks, written = find_written_notices(blocks, callouts)
         for c in callouts:
             c["kind"] = "color"
-            c["blocks"] = [i for i, b in enumerate(blocks) if center_in(b["rect"], c["rect"])]
+            # (un dibujo mayor que el recuadro es el fondo de la pagina, no parte del aviso)
+            c["blocks"] = [i for i, b in enumerate(blocks) if center_in(b["rect"], c["rect"])
+                           and not (b["kind"] == "fig" and b["rect"].get_area() > c["rect"].get_area())]
         for c in written:
             c["blocks"] = [i for i, b in enumerate(blocks) if b.get("notice") is c]
         callouts = callouts + written
