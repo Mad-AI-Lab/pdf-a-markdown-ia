@@ -225,19 +225,17 @@ class ValidacionDeOrden(Base):
         pg = ps.Pagina(624, 870)
         pg.texto(80, 480, "Each item below is connected to the main panel. If one of them fails, check")
         pg.texto(80, 492, "the corresponding protection first.")
-        izq = [(80.6, 550, "1. Main power supply - display"), (80.6, 570, "2. Spare (not fitted)"),
-               (80.6, 592, "3. Lighting unit (not fitted)"), (80.6, 612, "4. USB sockets"),
-               (80.6, 634, "5. USB sockets"), (80.6, 654, "6. Drain pump (left rear"),
-               (96.2, 667, "upper compartment)"), (80.6, 689, "7. Drain pump (left"),
-               (96.2, 702, "front cabinet)")]
-        dch = [(300.7, 550, "10. Radio"), (300.7, 570, "11. Tracker"),
-               (300.7, 592, "12. Water pump (left rear"), (323, 605, "upper compartment)"),
-               (300.7, 625, "13. Water pump (left front"), (323, 639, "cabinet)"),
-               (300.7, 660, "14. Water pump (right rear"), (323, 672, "lower compartment)")]
-        # el propio PDF escribe las lineas por filas (izquierda y derecha mezcladas): ni el corte
-        # por columnas ni el orden del PDF lo arreglan, y el validador lo tiene que avisar
-        for x, y, t in sorted(izq + dch, key=lambda e: (e[1], e[0])):
+        # el propio PDF escribe las lineas por filas (izquierda y derecha mezcladas). Con hueco entre
+        # las columnas se leen columna a columna (v1.9.0)
+        lineas = sorted(LEYENDA_IZQ + LEYENDA_DCH, key=lambda e: (e[1], e[0]))
+        for x, y, t in lineas:
             pg.texto(x, y, t)
+        r = self.convertir([pg])
+        self.assertIn("Texto desordenado: **0**", r.validacion)
+        self.assertLess(r.pagina(1).index("front cabinet)"), r.pagina(1).index("Radio"))
+        # con una linea larga que cruza de una columna a la otra no se pueden separar: ni el corte
+        # por columnas ni el orden del PDF lo arreglan, y el validador lo tiene que avisar
+        pg.texto(80.6, 647, "5b. USB sockets for the lamp next to the chart table and the radio")
         r = self.convertir([pg])
         self.assertRegex(r.validacion, r"Texto desordenado: \*\*[1-9]\d*\*\*")
         self.assertIn("## Texto desordenado", r.validacion)
