@@ -114,6 +114,8 @@ def revisar_pagina(md, palabra_aviso=None):
                     dudas.append(("frase_en_dibujo", et[:80]))
                     break
         for t in _titulos(p):
+            if palabra_aviso and palabra_aviso(t):
+                continue
             if t[:1] in "•·▪●○" or _empieza_minuscula(t) or t.endswith(","):
                 dudas.append(("titulo_raro", t[:80]))
         if "(cid:" in p or "⟦?⟧" in p:
