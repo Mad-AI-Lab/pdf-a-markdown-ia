@@ -662,6 +662,28 @@ def ends_bang(raw):
     return raw.rstrip().endswith(BANGS)
 
 
+# titulo de aviso de varias palabras: "Tenga cuidado" (solo) o "¡Riesgo de incendio!" (con "!")
+NOTICE_PHRASE = re.compile(r"[^\w]*(tenga cuidado|tingui cura|take care|be careful)[^\w]*$", re.I)
+RISK_PHRASE = re.compile(r"[^\w]*((?:riesgo|peligro|risc|perill|risk|danger|risque|rischio|pericolo|risco|perigo)"
+                         r"\s+(?:of|de|di|d['’])\s*[^\W\d_]+)", re.I)
+
+
+def notice_phrase(raw):
+    """Titulo de aviso de varias palabras, tal como lo escribe el PDF, o None."""
+    if m := NOTICE_PHRASE.match(raw):
+        return m.group(1)
+    m = RISK_PHRASE.match(raw)
+    return m.group(1) if m and short_alarm(raw) else None
+
+
+def lone_notice(raw):
+    """El titulo es solo la palabra de aviso ("Atención", "ADVERTENCIA!", "Tenga cuidado")."""
+    if NOTICE_PHRASE.match(raw):
+        return True
+    m = FIRST_WORD_RE.match(raw)
+    return bool(m) and n_words(raw) == 1 and m.group(1).lower() in NOTICE_WORDS
+
+
 def notice_word(raw):
     """Palabra de aviso con la que empieza un parrafo ("WARNING:", "PELIGRO", "Caution!"), tal
     como la escribe el PDF, o None. Tiene que ir en mayusculas o seguida de ":" o "!": "Warning
@@ -680,8 +702,15 @@ def notice_start(raw, head):
     """Palabra de aviso si `raw` empieza un aviso. Un titulo solo cuenta si es la palabra sola o
     va seguida de ":" o "!" ("ADVERTENCIA: Nunca..."): "ADVERTENCIAS DE SEGURIDAD" es una seccion."""
     w = notice_word(raw)
-    if not w or not head:
+    if not head:
         return w
+    if not w:
+        # un titulo con solo la palabra ("Atención", o en versalitas) avisa aunque no vaya en
+        # mayusculas; "Importante" o "Avisos" solos pueden ser una seccion
+        m = FIRST_WORD_RE.match(raw)
+        if lone_notice(raw) and m.group(1).lower() in LEVEL_WORDS and m.group(1)[0].isupper():
+            return m.group(1)
+        return notice_phrase(raw)
     nxt = FIRST_WORD_RE.match(raw).group(2)
     dash = nxt in DASHES and w.lower() in LEVEL_WORDS      # "WARNINGS – Safety…" es una seccion
     return w if n_words(raw) == 1 or nxt in COLON_BANG or dash or short_alarm(raw) else None
@@ -798,7 +827,10 @@ def find_written_notices(blocks, color_callouts):
     # palabra sola ("WARNING" en su linea o como titulo): el aviso sigue en el trozo siguiente
     for i, b in enumerate(out[:-1]):
         nxt = out[i + 1]
-        if b["kind"] != "fig" and b.get("notice") and n_words(b["raw"]) == 1 and notice_word(b["raw"]) and free(nxt) \
+        if b["kind"] != "fig" and b.get("notice") and lone_notice(b["raw"]) and nxt["kind"] == "head" \
+                and nxt.get("notice") and notice_phrase(nxt["raw"]) and not lone_notice(nxt["raw"]):
+            found.remove(nxt.pop("notice"))          # "WARNING" / "Risk of injury!": un solo aviso
+        if b["kind"] != "fig" and b.get("notice") and lone_notice(b["raw"]) and free(nxt) \
                 and not SECTION_HEAD.search(nxt["raw"]):
             nxt["notice"] = b["notice"]
             # "WARNING" / "Hot surface!" (titulo) / explicacion: la explicacion tambien
@@ -970,6 +1002,117 @@ def _split_joined(page, drawings, r, words):
     return merge_rects(parts)
 
 
+FRAME_MIN = 60               # pt: lado minimo de un recuadro con texto dentro de un dibujo
+BOX_ICON_MAX = 36            # pt: icono de aviso o de consejo dentro de un recuadro de texto
+TABLE_GUTTER = 10            # pt: pasillo entre dos columnas de una tabla sin detectar
+INK_DPI = 100                # resolucion para mirar si un trazo se ve
+
+
+class _Ink:
+    """Lo que se ve en la pagina sin contar el texto. Sirve para saber si un trazo se ve: el PDF
+    puede esconderlo (recorte) o pintarlo de blanco sobre blanco, y aun asi sale en la lista."""
+
+    def __init__(self, page, words):
+        self.page, self.words, self.im = page, words, None
+
+    def _image(self):
+        if self.im is None:
+            pix = self.page.get_pixmap(dpi=INK_DPI)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples).convert("L")
+            self.im = img.point([255] * 250 + [0] * 6)
+            k = INK_DPI / 72
+            for w in self.words:
+                self.im.paste(0, (max(0, int((w[0] - 1) * k)), max(0, int((w[1] - 1) * k)),
+                                  int((w[2] + 1) * k) + 1, int((w[3] + 1) * k) + 1))
+        return self.im
+
+    def only_icon(self, r):
+        """Dentro de `r`, sin contar su borde, no se ve nada mas que un icono pequeno."""
+        box = self.visible({"rect": _grow(r, -3)})
+        return box is None or max(box["rect"].width, box["rect"].height) <= BOX_ICON_MAX
+
+    def visible(self, d):
+        """El trazo reducido a su parte visible, o None si no se ve nada."""
+        im, k, r = self._image(), INK_DPI / 72, d["rect"]
+        x0, y0 = max(0, int(r.x0 * k) - 1), max(0, int(r.y0 * k) - 1)
+        x1, y1 = min(im.width, int(r.x1 * k) + 2), min(im.height, int(r.y1 * k) + 2)
+        box = im.crop((x0, y0, x1, y1)).getbbox() if x1 > x0 and y1 > y0 else None
+        if not box:
+            return None
+        return dict(d, rect=pymupdf.Rect(max(r.x0, (x0 + box[0]) / k), max(r.y0, (y0 + box[1]) / k),
+                                         min(r.x1, (x0 + box[2]) / k), min(r.y1, (y0 + box[3]) / k)))
+
+
+def _has_columns(words, r):
+    """El texto de `r` va en columnas (una tabla): un pasillo vertical vacio con letras a los dos lados."""
+    ws = sorted((w for w in words if center_in(pymupdf.Rect(w[:4]), r) and re.search(r"\w", w[4])), key=lambda w: w[0])
+    edge = ws[0][2] if ws else 0
+    for w in ws[1:]:
+        if w[0] - edge >= TABLE_GUTTER:
+            return True
+        edge = max(edge, w[2])
+    return False
+
+
+def _is_border(d, r):
+    """El trazo es el marco de `r` o uno de sus lados."""
+    if overlap_ratio(r, d) > 0.9:
+        return True
+    if d.height < 2 and d.width >= 0.9 * r.width:
+        return min(abs(d.y0 - r.y0), abs(d.y1 - r.y1)) < 2
+    return d.width < 2 and d.height >= 0.9 * r.height and min(abs(d.x0 - r.x0), abs(d.x1 - r.x1)) < 2
+
+
+def _drop_hidden(page, drawings, r, words, ink):
+    """`r` es un dibujo con lineas de texto dentro. Si al contar solo los trazos que se ven alguna
+    linea queda fuera, devuelve los dibujos que se ven de verdad; si no, `r` tal cual. Un marco
+    con un parrafo y nada mas es texto, no un dibujo. Devuelve (dibujos, marcas pequenas)."""
+    lines = {}
+    for w in words:
+        lines.setdefault((w[5], w[6]), []).append(w)
+    prose = [pymupdf.Rect(min(w[0] for w in ws), min(w[1] for w in ws), max(w[2] for w in ws), max(w[3] for w in ws))
+             for ws in lines.values() if len(ws) >= PROSE_WORDS]
+    prose = [p for p in prose if center_in(p, r)]      # la linea entera, como la reparte `convert`
+    if not prose:
+        return [r], []
+    seen = [v for v in (ink.visible(d) for d in drawings if center_in(pymupdf.Rect(d["rect"]), r)) if v]
+    if all(_is_border(v["rect"], r) for v in seen):
+        return ([r], []) if _has_columns(words, r) else ([], [])
+    # recuadro con un parrafo (y como mucho su icono) al lado de otros dibujos: tambien es texto
+    frames = [v["rect"] for v in seen if _first_op(v) == "re" and min(v["rect"].width, v["rect"].height) >= FRAME_MIN]
+    boxed = [f for f in frames if sum(center_in(p, f) for p in prose) > 1 and ink.only_icon(f)
+             # una celda pegada a otra es de una tabla
+             and not any(_first_op(v) in ("re", "l") and not _is_border(v["rect"], f) and not f.contains(v["rect"])
+                         and not v["rect"].contains(f) and _grow(f, 1.5).intersects(v["rect"]) for v in seen)]
+    if boxed:
+        rest = []
+        for v in seen:
+            vr = v["rect"]
+            if any(center_in(vr, f) for f in boxed):
+                continue
+            if any(vr.intersects(f) for f in boxed):       # se mete en el recuadro sin verse alli
+                own = max((f for f in frames if f not in boxed and f.intersects(vr)),
+                          key=lambda f: (f & vr).get_area(), default=None)
+                if own is None:
+                    continue
+                v = dict(v, rect=vr & own)
+            rest.append(v)
+        seen = rest
+    groups = [pymupdf.Rect(c) & r for c in page.cluster_drawings(drawings=seen)] if seen else []
+    if all(any(center_in(p, g) for g in groups) for p in prose):
+        return [r], []
+    big = [g for g in groups if max(g.width, g.height) >= MIN_VECTOR_SIDE
+           and min(g.width, g.height) >= MIN_VECTOR_THIN]
+    # un dibujo con mucho texto no se queda el texto (text_heavy): si al recortarlo dejara de tener
+    # "mucho" y aun tuviera un parrafo dentro, ese parrafo pasaria a etiquetas
+    def chars(z):
+        return sum(len(w[4]) for w in words if center_in(pymupdf.Rect(w[:4]), z))
+    if chars(r) > TEXT_HEAVY_CHARS and any(sum(center_in(p, g) for p in prose) > 1
+                                           and chars(g) <= TEXT_HEAVY_CHARS for g in big):
+        return [r], []
+    return merge_rects(big), [g for g in groups if g not in big]
+
+
 def _notice_title_in(words):
     """Alguna linea de estas palabras es el titulo de un aviso escrito ("PRECAUCION", "WARNING:")."""
     lines = {}
@@ -1003,6 +1146,7 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
     vec = []
     small = []
     words = page.get_text("words")
+    ink = _Ink(page, words)
     try:
         if drawings is None:
             drawings = page.get_drawings()
@@ -1020,6 +1164,11 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
                 if any(overlap_ratio(r, t) > 0.5 for t in tables_rects):  # rejilla de tabla
                     continue
                 vec.extend(_split_joined(page, drawings, r, words))
+            joined, vec = merge_rects(vec), []
+            for r in joined:
+                seen, marks = _drop_hidden(page, drawings, r, words, ink)
+                vec.extend(seen)
+                small.extend(marks)
     except Exception as e:  # versiones antiguas sin cluster_drawings
         warnings.append(f"p{pno}: no se pudieron agrupar dibujos vectoriales ({e})")
 
@@ -2032,13 +2181,15 @@ def vector_items_inside(drawings, rect):
     return sum(len(d["items"]) for d in drawings if overlap_ratio(pymupdf.Rect(d["rect"]), rect) > 0.8)
 
 
-def reading_order(blocks):
+def reading_order(blocks, por_grupos=False):
     """Orden de lectura por columnas (corte XY). Antes se ordenaba por filas (y, x) y en una
     pagina a 3 columnas (avisos de seguridad en 20 idiomas) mezclaba un idioma con otro.
     - Primero se intenta separar en COLUMNAS, pero solo si cada columna tiene texto de verdad
       (>= COL_MIN_CHARS): asi los numeros de paso de IKEA no se separan de su dibujo.
     - Si no, en FRANJAS horizontales sin solape, y cada una se vuelve a analizar.
-    - Si no se puede cortar, el orden de siempre: filas (y, x)."""
+    - Si no se puede cortar, el orden de siempre: filas (y, x).
+    `por_grupos`: al cortar en franjas, las seguidas que juntas forman columnas se leen columna a
+    columna (titulo, texto y aviso de cada una), no franja a franja."""
     def chars(group):
         return sum(len(b.get("raw", "")) for b in group if b["kind"] in ("text", "head"))
 
@@ -2063,11 +2214,48 @@ def reading_order(blocks):
         if len(cols) > 1 and all(chars(c) >= COL_MIN_CHARS for c in cols):
             return [b for c in cols for b in cut(c, depth + 1)]
         rows = split(items, "y")
+        if por_grupos and len(rows) > 2:
+            out, i = [], 0
+            while i < len(rows):
+                for j in range(len(rows), i + 1, -1):
+                    cols = split([b for r in rows[i:j] for b in r], "x")
+                    if len(cols) > 1 and all(chars(c) >= COL_MIN_CHARS / 2 for c in cols):
+                        out += [b for c in cols for b in cut(c, depth + 1)]
+                        i = j
+                        break
+                else:
+                    out += cut(rows[i], depth + 1)
+                    i += 1
+            return out
         if len(rows) > 1:
             return [b for r in rows for b in cut(r, depth + 1)]
         return sorted(items, key=lambda x: (round(x["rect"].y0 / 3), x["rect"].x0))
 
+    # banda de titulos de la hoja (capitulo a la izquierda, apartado a la derecha) sobre las
+    # columnas: menos titulos que columnas, asi que no son los titulos de cada una
+    rows = split(blocks, "y") if len(blocks) > 1 else []
+    if len(rows) > 1 and len(rows[0]) > 1 and all(b["kind"] == "head" for b in rows[0]):
+        rest = [b for r in rows[1:] for b in r]
+        cols = split(rest, "x")
+        height = max(b["rect"].height for b in rows[0])
+        if (len(cols) > len(rows[0]) and all(chars(c) >= COL_MIN_CHARS for c in cols)
+                and min(b["rect"].y0 for b in rest) - max(b["rect"].y1 for b in rows[0]) >= height):
+            return sorted(rows[0], key=lambda b: b["rect"].x0) + cut(rest)
     return cut(blocks)
+
+
+def loose_titles(blocks):
+    """Titulos a los que no sigue el texto que tienen justo debajo, en su misma columna."""
+    out, texts = 0, [b for b in blocks if b["kind"] in ("text", "head")]
+    for i, b in enumerate(texts):
+        if b["kind"] != "head":
+            continue
+        r = b["rect"]
+        below = [o for o in texts if o is not b and 0 <= o["rect"].y0 - r.y1 + 1 <= 3 * r.height
+                 and min(r.x1, o["rect"].x1) - max(r.x0, o["rect"].x0) >= 0.5 * r.width]
+        if below and (i + 1 == len(texts) or texts[i + 1] is not min(below, key=lambda o: o["rect"].y0)):
+            out += 1
+    return out
 
 
 def continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, figs):
@@ -2452,7 +2640,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                        and not (raw_all.strip().isalpha() and raw_all.strip().islower()) and n_letras >= 2
                        and raw_all.lstrip()[:1] not in BULLETS + VINETAS + "-"
                        and not re.search(r"\.{5,}|…{2,}", raw_all)) and (   # no lineas de indice con puntos
-                avg >= body_size * 1.18 or (all_bold and len(kept_raw) == 1 and avg >= body_size * 0.98
+                avg >= body_size * 1.18 or (all_bold and len(kept_raw) == 1 and notice_start(raw_all, True))
+                or (all_bold and len(kept_raw) == 1 and avg >= body_size * 0.98
                                             and not raw_all.endswith((".", ":", ",")) and not texto_odl)
             )
             size_key = round(avg) if avg >= body_size * 1.18 else 0
@@ -2482,6 +2671,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             if not f["text_heavy"]:
                 blocks.append({"kind": "fig", "rect": f["rect"], "fig": f})
 
+        by_groups = reading_order(blocks, por_grupos=True)
         blocks = reading_order(blocks)
         cont_pairs = continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, fig_label_zones)
         # el corte por columnas mezcla a veces columnas de bloques cortos (avisos en varios idiomas):
@@ -2494,6 +2684,13 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 if order_score(alt, cont_pairs, guiones) < score:
                     blocks = alt
                     stream_pages.append(pno)
+        # franjas con el titulo, el texto y el aviso de varias columnas: columna a columna si asi
+        # cada titulo queda con su texto y no hay mas desorden
+        if (order_score(by_groups, cont_pairs, guiones) + loose_titles(by_groups)
+                < order_score(blocks, cont_pairs, guiones) + loose_titles(blocks)):
+            blocks = by_groups
+            if pno in stream_pages:
+                stream_pages.remove(pno)
         for f in overlays:
             at = next((i for i, b in enumerate(blocks) if center_in(b["rect"], f["rect"])), None)
             if at is None:

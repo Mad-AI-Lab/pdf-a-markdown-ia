@@ -8,6 +8,7 @@ Arregla:
   trozos_sueltos   varios trozos cortos seguidos que acaban cerrando una frase con "."
 Marca:
   aviso_en_dibujo  un aviso escrito (PRECAUCION, WARNING...) que solo esta en las etiquetas de una figura
+  frase_en_dibujo  una frase (6 palabras o mas) que solo esta en las etiquetas de una figura
   titulo_raro      titulo que empieza por vineta o minuscula, o que acaba en coma
   simbolo_roto     "(cid:N)" o un simbolo desconocido sin leer
   trozos_sueltos   3 o mas trozos cortos seguidos, alguno en minuscula, que no cierran ninguna frase
@@ -21,6 +22,7 @@ FIN = ".:;!?)]»\"'…"
 CORTO_MAX_PALABRAS = 3
 CORTO_MAX_LETRAS = 25
 TROZOS_MIN = 3
+FRASE_MIN_PALABRAS = 6
 CAPTION = re.compile(r"^\*p\d+-f\d+ · .*? · etiquetas: (.+?)(?: · ⟨ocr.*)?\*$")
 NEGRITA = re.compile(r"^\*\*.+\*\*$")
 
@@ -107,6 +109,10 @@ def revisar_pagina(md, palabra_aviso=None):
                 primera = m.group(1).split(" | ")[0]
                 if palabra_aviso(primera):
                     dudas.append(("aviso_en_dibujo", m.group(1)[:80]))
+            for et in m.group(1).split(" | ") if m else ():
+                if len(re.findall(r"[^\W\d_]{2,}", et)) >= FRASE_MIN_PALABRAS:
+                    dudas.append(("frase_en_dibujo", et[:80]))
+                    break
         for t in _titulos(p):
             if t[:1] in "•·▪●○" or _empieza_minuscula(t) or t.endswith(","):
                 dudas.append(("titulo_raro", t[:80]))
