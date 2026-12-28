@@ -179,6 +179,8 @@ OCR_GIRO_MEJORA = 1.2        # un giro se acepta si lee al menos un 20 % mas (su
 OCR_DOUBT_CONF = 75          # por debajo se listan como "dudosas"
 OCR_FIG_MIN_MEAN = 70        # figura cuyo OCR tiene media inferior = foto/textura sin texto real
 OCR_FIG_MIN_PX = 120        # no se hace OCR de imagenes mas pequenas
+CALLOUT_BAR_MAX = 40         # pt: alto maximo de una barra de titulo de aviso
+COLUMN_GAP_MAX = 40          # pt: hueco maximo entre dos columnas de texto
 CALLOUT_MIN_W = 80           # pt: recuadro de aviso minimo (ancho)
 CALLOUT_MIN_H = 14           # pt: ... y alto
 CALLOUT_ICON_ZONE = 120      # pt: franja izquierda del recuadro donde va el icono (o 30 % del ancho)
@@ -782,16 +784,138 @@ def notice_spans(b):
     return spans
 
 
-def find_written_notices(blocks, color_callouts):
+CONTINUES = re.compile(r"\s*\((?:contin|cont\.|suite|segue|fortsetzung)", re.I)     # "(continúa)"
+
+
+def in_box(b, parts, slack=1.05):
+    """El bloque esta en alguna de las zonas del recuadro (un dibujo mayor que el es el fondo)."""
+    return any(center_in(b["rect"], r) for r in parts) and not (
+        b["kind"] == "fig" and b["rect"].get_area() > parts[0].get_area() * slack)
+
+
+def fig_notice(b):
+    """Palabra de aviso con la que empieza el texto de un dibujo, o None."""
+    labels = b["fig"].get("labels") if b["kind"] == "fig" else None
+    return notice_start(labels[0], True) if labels else None
+
+
+def boxes_with_title(page, drawings, blocks):
+    """Zonas que un aviso puede ocupar sin fondo de color: marcos dibujados y barras de titulo con
+    una raya de cierre del mismo ancho. Solo seran aviso si empiezan por su palabra."""
+    limit = page.rect.get_area() * 0.6
+    boxes, rules = [], []
+    for d in drawings:
+        r, items = pymupdf.Rect(d["rect"]), d.get("items") or []
+        if r.height < 3 and r.width >= CALLOUT_MIN_W:
+            rules.append(r)
+        elif not d.get("fill") and len(items) == 1 and items[0][0] in ("re", "qu") \
+                and r.width >= CALLOUT_MIN_W and r.height >= CALLOUT_MIN_H and r.get_area() <= limit:
+            boxes.append({"rect": r, "fill": "marco"})
+    for b in blocks:
+        if not fig_notice(b):
+            continue
+        r = pymupdf.Rect(b["rect"])
+        if r.height <= CALLOUT_BAR_MAX:
+            below = [q for q in rules if q.y0 > r.y1 + 3 and abs(q.x0 - r.x0) < 4 and abs(q.x1 - r.x1) < 4]
+            if not below:
+                continue
+            r.y1 = min(q.y1 for q in below)
+            if any(o["kind"] == "head" and center_in(o["rect"], r) and SECTION_HEAD.search(o["raw"]) for o in blocks):
+                continue                     # la raya cierra la pagina, no el aviso
+        if r.get_area() <= limit:
+            boxes.append({"rect": r, "fill": "marco"})
+    return boxes
+
+
+def join_boxes(blocks, boxes):
+    """Junta cada recuadro que empieza por su palabra de aviso con su continuacion: el recuadro sin
+    titulo del mismo color que abre la columna siguiente. Devuelve (bloques, recuadros): cada
+    recuadro lleva "parts" (sus zonas) y sus bloques quedan seguidos, en orden de lectura."""
+    text = [b for b in blocks if b["kind"] in ("text", "head")]
+
+    def inside(box):
+        return [b for b in blocks if in_box(b, [box["rect"]])]
+
+    def first_raw(bs):
+        return (bs[0].get("raw") or " ".join(bs[0]["fig"].get("labels") or [])) if bs and bs[0]["kind"] in (
+            "text", "head", "fig") else ""
+
+    def titled(bs):
+        if bs and bs[0]["kind"] == "fig":
+            return bool(fig_notice(bs[0]))
+        return bool(bs) and bs[0]["kind"] in ("text", "head") and bool(notice_start(bs[0]["raw"], bs[0]["kind"] == "head"))
+
+    def in_reading_order(bs, box):
+        """Marco de una columna: por la altura y la posicion de su primera linea (el texto
+        justificado suelta palabras en trozos aparte). Con varias columnas, como estaba."""
+        if any(b["kind"] not in ("text", "head") for b in bs) or any(
+                len(b.get("rects") or []) > 2 and b["rect"].width < box["rect"].width * 0.6 for b in bs):
+            return bs
+        body = [(r, b) for b in bs if not notice_start(b["raw"], True) and re.search(r"[^\W\d_]{3}", b["raw"])
+                for r in b.get("rects") or [b["rect"]]]
+        for x in {r.x0 for r, _ in body}:                # pasillo vertical con dos lineas o mas a cada lado
+            left, right = [r for r, _ in body if r.x0 < x], [r for r, _ in body if r.x0 >= x]
+            if min(len({round(r.y1 / 3) for r in side}) for side in (left or right[:1], right)) > 1 \
+                    and max(r.x1 for r in left) + COL_GAP <= x:
+                return bs
+        rows = []
+        for b in sorted(bs, key=lambda b: (b.get("rects") or [b["rect"]])[0].y1):
+            r = (b.get("rects") or [b["rect"]])[0]
+            if rows and abs(rows[-1][0] - r.y1) <= 3:
+                rows[-1][1].append((r.x0, b))
+            else:
+                rows.append((r.y1, [(r.x0, b)]))
+        return [b for _, row in rows for _, b in sorted(row, key=lambda t: t[0])]
+
+    def alone(box, below):
+        """No hay texto debajo (o encima) del recuadro en su columna, salvo la cabecera."""
+        r = box["rect"]
+        body = min([b["rect"].y0 for b in text if len(b.get("rects") or []) > 1] + [x["rect"].y0 for x in boxes])
+        for b in text:
+            if min(r.x1, b["rect"].x1) - max(r.x0, b["rect"].x0) > 5 and (b["rect"].y0 >= r.y1 - 1 if below else
+                                       b["rect"].y1 <= r.y0 + 1 and b["rect"].y1 > body):
+                return False
+        return True
+
+    for x in boxes:
+        x["parts"], x["in"] = [x["rect"]], inside(x)
+    for x in boxes:
+        x["title"] = titled(x["in"]) or (x["fill"] == "marco" and titled(in_reading_order(x["in"], x)))
+    used = set()
+    for x in sorted(boxes, key=lambda x: x["rect"].x0):
+        if not x["title"]:
+            continue
+        if x["fill"] == "marco":
+            x["in"] = in_reading_order(x["in"], x)
+        last = x
+        while alone(last, True):
+            nxt = [y for y in boxes if id(y) not in used and not y["title"] and y["in"] and y["fill"] == x["fill"]
+                   and -1 <= y["rect"].x0 - last["rect"].x1 < COLUMN_GAP_MAX and alone(y, False)
+                   and y["rect"].y0 <= last["rect"].y0 + 3     # la continuacion empieza arriba, no mas abajo
+                   and (y["fill"] != "marco" or CONTINUES.match(first_raw(y["in"])))]
+            if not nxt:
+                break
+            last = min(nxt, key=lambda y: y["rect"].y0)
+            used.add(id(last))
+            x["parts"].append(last["rect"])
+            x["in"] = x["in"] + last["in"]
+        if x["in"]:
+            ids = {id(b) for b in x["in"]}
+            at = next(i for i, b in enumerate(blocks) if id(b) in ids)
+            blocks = [b for b in blocks[:at] if id(b) not in ids] + x["in"] + [b for b in blocks[at:] if id(b) not in ids]
+    return blocks, [x for x in boxes if id(x) not in used]
+
+
+def find_written_notices(blocks, color_callouts, plain_boxes=()):
     """Avisos escritos: parrafos o lineas que empiezan por su palabra de aviso ("WARNING:",
     "PELIGRO"). Parte los bloques de texto donde empieza y acaba cada aviso (el texto no cambia:
     solo se anaden las marcas entre los trozos). Si la palabra va sola ("WARNING"), el aviso
-    incluye lo que sigue. Lo que ya esta dentro de un recuadro de color no se repite.
+    incluye lo que sigue. Lo que ya esta dentro de un recuadro de color no se repite. Si el aviso
+    abre un recuadro sin color de peligro (`plain_boxes`, p. ej. gris), es todo el recuadro.
     Devuelve (bloques, avisos); cada bloque de un aviso lleva "notice"."""
     out, found = [], []
     for b in blocks:
-        labels = b["fig"].get("labels") or [] if b["kind"] == "fig" else []
-        w = notice_start(labels[0], True) if labels else None
+        w = fig_notice(b)
         if w and not any(center_in(b["rect"], c["rect"]) for c in color_callouts):
             # recuadro dibujado con el aviso dentro ("CUIDADO / No abra la tapa..."): su texto
             # queda como etiquetas de la figura, y la figura entera es el aviso
@@ -829,7 +953,8 @@ def find_written_notices(blocks, color_callouts):
         nxt = out[i + 1]
         if b["kind"] != "fig" and b.get("notice") and lone_notice(b["raw"]) and nxt["kind"] == "head" \
                 and nxt.get("notice") and notice_phrase(nxt["raw"]) and not lone_notice(nxt["raw"]):
-            found.remove(nxt.pop("notice"))          # "WARNING" / "Risk of injury!": un solo aviso
+            old = nxt.pop("notice")                  # "WARNING" / "Risk of injury!": un solo aviso
+            found[:] = [c for c in found if c is not old]
         if b["kind"] != "fig" and b.get("notice") and lone_notice(b["raw"]) and free(nxt) \
                 and not SECTION_HEAD.search(nxt["raw"]):
             nxt["notice"] = b["notice"]
@@ -849,12 +974,53 @@ def find_written_notices(blocks, color_callouts):
                     or NOTE_START.match(nxt["raw"]):
                 break
             nxt["notice"] = b["notice"]
+    # recuadro gris o marco que empieza por su palabra ("Aviso" y varios puntos): es todo el aviso
+    for parts in plain_boxes:
+        inside = [b for b in out if b["kind"] in ("text", "head", "fig") and in_box(b, parts)]
+        if not inside or not inside[0].get("notice"):
+            continue
+        for nxt in inside[1:]:
+            if nxt["kind"] == "fig" or nxt.get("notice") is inside[0]["notice"]:
+                continue
+            if not free(nxt) or NOTE_START.match(nxt["raw"]):
+                break
+            nxt["notice"] = inside[0]["notice"]
+    # el aviso acaba a media frase y el trozo que sigue empieza en minuscula: es su final
+    for b, nxt in zip(out, out[1:]):
+        if b["kind"] == "text" and b.get("notice") and nxt["kind"] == "text" and free(nxt) \
+                and nxt["raw"][:1].islower() and not re.search(r"[.!?:;]\W*$", b["raw"]):
+            nxt["notice"] = b["notice"]
     for c in found:
         parts = [b for b in out if b.get("notice") is c]
         c["rect"] = pymupdf.Rect(parts[0]["rect"])
         for b in parts[1:]:
             c["rect"] |= b["rect"]
     return out, found
+
+
+def notice_lines(blocks):
+    """Texto del aviso con cada punto en su linea. Un bloque empieza linea nueva, salvo que siga
+    la frase del anterior (empieza en minuscula); dentro de un bloque, cada vineta."""
+    lines, base = [], None
+    for b in blocks:
+        rs = b.get("rects") or [b["rect"]]
+        same_row = base is not None and abs(rs[0].y1 - base[1]) <= 3 and rs[0].x0 >= base[0] - 1
+        base = (rs[-1].x1, rs[-1].y1) if b["kind"] != "fig" else None
+        if b["kind"] == "fig":
+            raws = [" ".join(b["fig"].get("labels") or [])]
+        else:
+            raws = b.get("raws") or []
+            if " ".join(" ".join(raws).split()) != " ".join(b["raw"].split()):
+                raws = [b["raw"]]                    # el texto junto no es la suma de sus lineas
+        for k, raw in enumerate(raws):
+            raw = " ".join(raw.split())
+            if not raw:
+                continue
+            if lines and (raw[0] not in BULLETS if k else raw[0].islower() or same_row):
+                lines[-1] += " " + raw
+            else:
+                lines.append(raw)
+    return lines
 
 
 def callout_marker(c):
@@ -1078,7 +1244,11 @@ def _drop_hidden(page, drawings, r, words, ink):
     seen = [v for v in (ink.visible(d) for d in drawings if center_in(pymupdf.Rect(d["rect"]), r)) if v]
     if not seen:
         return [], []
-    if all(_is_border(v["rect"], r) for v in seen):
+    # (un trazo que no es un rectangulo puede ser la silueta de un aparato: solo es un marco si dentro
+    # no se ve nada mas que el texto)
+    if all(_is_border(v["rect"], r) for v in seen) and (
+            all(v.get("fill") or _first_op(v) in ("re", "qu") or min(v["rect"].width, v["rect"].height) < 2 for v in seen)
+            or ink.only_icon(r)):
         return ([r], []) if _has_columns(words, r) else ([], [])
     # recuadro con un parrafo (y como mucho su icono) al lado de otros dibujos: tambien es texto
     frames = [v["rect"] for v in seen if _first_op(v) == "re" and min(v["rect"].width, v["rect"].height) >= FRAME_MIN]
@@ -1168,7 +1338,11 @@ def collect_figures(page, tables_rects, dpi, warnings, pno, drawings=None, skip_
                 vec.extend(_split_joined(page, drawings, r, words))
             parts, vec = vec, []
             for r in merge_rects(parts):
-                seen, marks = _drop_hidden(page, drawings, r, words, ink)
+                try:
+                    seen, marks = _drop_hidden(page, drawings, r, words, ink)
+                except Exception as e:             # no se pudo mirar la pagina: el dibujo se queda
+                    warnings.append(f"p{pno}: no se pudo comprobar si un dibujo se ve ({e})")
+                    seen, marks = [r], []
                 vec.extend([p for p in parts if r.contains(p)] if seen == [r] else seen)
                 small.extend(marks)
     except Exception as e:  # versiones antiguas sin cluster_drawings
@@ -2217,9 +2391,14 @@ def reading_order(blocks, por_grupos=False):
             return [b for c in cols for b in cut(c, depth + 1)]
         rows = split(items, "y")
         if por_grupos and len(rows) > 2:
+            # franjas seguidas de "nombre  dato", de una linea cada uno: una lista, no dos columnas
+            # (dos puntos o dos numeros de una leyenda, uno al lado del otro, si son columnas)
+            pair = [len(r) > 1 and all(b["kind"] == "text" and len(b.get("raws") or []) == 1 for b in r)
+                    and not all(re.match(r"\s*(?:\d+\b|[^\w\s])", b["raw"]) for b in r) for r in rows]
+            listed = [p and (pair[k - 1:k] == [True] or pair[k + 1:k + 2] == [True]) for k, p in enumerate(pair)]
             out, i = [], 0
             while i < len(rows):
-                for j in range(len(rows), i + 1, -1):
+                for j in range(next((k for k in range(i, len(rows)) if listed[k]), len(rows)), i + 1, -1):
                     cols = split([b for r in rows[i:j] for b in r], "x")
                     if len(cols) > 1 and all(chars(c) >= COL_MIN_CHARS / 2 for c in cols):
                         out += [b for c in cols for b in cut(c, depth + 1)]
@@ -2520,7 +2699,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
         except Exception:
             page_drawings = []
         # recuadros de aviso cuyo nivel solo lo dice el color del icono
-        callouts = []
+        callouts, plain_boxes = [], []
         try:
             cands = find_callouts(page, page_drawings, page_words, tables_rects)
             if cands:
@@ -2529,9 +2708,11 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                     c["color"] = callout_color(page, c, image_rects, page_drawings)
                     if c["color"]:
                         callouts.append(c)
+                    else:
+                        plain_boxes.append(c)
         except Exception as e:
             warnings.append(f"p{pno}: fallo detectando recuadros de aviso ({e})")
-            callouts = []
+            callouts, plain_boxes = [], []
         fig_drawings = ([d for d in page_drawings if not any(is_callout_part(d, c) for c in callouts)]
                         if callouts else page_drawings)
         figs = collect_figures(page, tables_rects, dpi, warnings, pno, fig_drawings,
@@ -2673,8 +2854,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
             if not f["text_heavy"]:
                 blocks.append({"kind": "fig", "rect": f["rect"], "fig": f})
 
-        by_groups = reading_order(blocks, por_grupos=True)
-        blocks = reading_order(blocks)
+        unordered, blocks = blocks, reading_order(blocks)
         cont_pairs = continuation_pairs(text_blocks, pr, furniture_constant, tables_rects, fig_label_zones)
         # el corte por columnas mezcla a veces columnas de bloques cortos (avisos en varios idiomas):
         # si el orden en que el PDF escribe el texto deja menos desorden, se usa ese
@@ -2688,23 +2868,35 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                     stream_pages.append(pno)
         # franjas con el titulo, el texto y el aviso de varias columnas: columna a columna si asi
         # cada titulo queda con su texto y no hay mas desorden
-        if (order_score(by_groups, cont_pairs, guiones) + loose_titles(by_groups)
-                < order_score(blocks, cont_pairs, guiones) + loose_titles(blocks)):
-            blocks = by_groups
-            if pno in stream_pages:
-                stream_pages.remove(pno)
+        if mess := order_score(blocks, cont_pairs, guiones) + loose_titles(blocks):
+            by_groups = reading_order(unordered, por_grupos=True)
+            if order_score(by_groups, cont_pairs, guiones) + loose_titles(by_groups) < mess:
+                blocks = by_groups
+                if pno in stream_pages:
+                    stream_pages.remove(pno)
         for f in overlays:
             at = next((i for i, b in enumerate(blocks) if center_in(b["rect"], f["rect"])), None)
             if at is None:
                 at = next((i for i, b in enumerate(blocks) if b["rect"].y0 >= f["rect"].y0), len(blocks))
             blocks.insert(at, {"kind": "fig", "rect": f["rect"], "fig": f})
         # avisos escritos con su palabra ("WARNING:", "PELIGRO"), fuera de los recuadros de color
-        blocks, written = find_written_notices(blocks, callouts)
+        boxes = [{"rect": c["rect"], "fill": c["fill"], "c": c} for c in callouts] + plain_boxes
+        try:
+            boxes += boxes_with_title(page, page_drawings, blocks)
+            blocks, boxes = join_boxes(blocks, boxes)
+        except Exception as e:
+            warnings.append(f"p{pno}: fallo juntando recuadros de aviso ({e})")
+            boxes = [dict(x, parts=[x["rect"]]) for x in boxes]
+        for x in boxes:
+            if "c" in x:
+                x["c"]["parts"] = x["parts"]
+        callouts = [x["c"] for x in boxes if "c" in x]
+        blocks, written = find_written_notices(blocks, [{"rect": r} for c in callouts for r in c["parts"]],
+                                               [x["parts"] for x in boxes if "c" not in x])
         for c in callouts:
             c["kind"] = "color"
             # (un dibujo mayor que el recuadro es el fondo de la pagina, no parte del aviso)
-            c["blocks"] = [i for i, b in enumerate(blocks) if center_in(b["rect"], c["rect"])
-                           and not (b["kind"] == "fig" and b["rect"].get_area() > c["rect"].get_area())]
+            c["blocks"] = [i for i, b in enumerate(blocks) if in_box(b, c["parts"], 1)]
         for c in written:
             c["blocks"] = [i for i, b in enumerate(blocks) if b.get("notice") is c]
         callouts = callouts + written
@@ -2715,9 +2907,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 idx = c["blocks"]
                 if not idx:
                     continue
-                c["text"] = " ".join(" ".join(blocks[i]["raw"] if blocks[i]["kind"] in ("text", "head")
-                                              else " ".join(blocks[i]["fig"].get("labels") or [])
-                                              for i in idx if blocks[i]["kind"] in ("text", "head", "fig")).split())
+                c["lines"] = notice_lines([blocks[i] for i in idx if blocks[i]["kind"] in ("text", "head", "fig")])
+                c["text"] = " ".join(c["lines"])
                 starts.setdefault(idx[0], []).append(c)
                 ends.setdefault(idx[-1], []).append(c)
             marked = []
@@ -3206,7 +3397,8 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                 e["image"] = ""
     callout_items = [{"id": c["id"], "page": c["page"], "kind": c["kind"], "bbox": rect_tuple(c["rect"]),
                       "color": c["color"], "word": c.get("word", ""), "meaning": c.get("meaning", ""),
-                      "legend_page": c.get("legend_page"), "text": c.get("text", "")} for c in all_callouts]
+                      "legend_page": c.get("legend_page"), "text": c.get("text", ""),
+                      "lines": c.get("lines") or []} for c in all_callouts]
     written_words = Counter(c["word"] for c in written_notices)
 
     def callout_meaning(color):
