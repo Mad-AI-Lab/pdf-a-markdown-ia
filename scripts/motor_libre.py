@@ -94,6 +94,7 @@ MARCA_LISTA = re.compile(r"^(?:[%s]|\(?\d{1,3}[.)]|[a-z][.)])$" % re.escape(VINE
 # lo que puede sobresalir a la izquierda de su columna: marca de lista, apartado ("1.1", "A.", "(a)") o signo
 SALIENTE = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})+\.?|[A-Z][.)]|\([a-zA-Z]\)|[\u2190-\u21ff\u2500-\u27bf\ue000-\uf8ff])$")
 LETRAS_SUELTAS = re.compile(r"(?<!\S)[^\W\d_](?:\s+[^\W\d_]){5,}(?!\S)")    # "l i s t o n"
+NUMERO = re.compile(r"^\d+(?:[.,]\d+)?$")
 CID = re.compile(r"\(cid:\d+\)")    # letra que pdfminer no sabe pasar a Unicode
 GLIFO_DESCONOCIDO = "\u27e6?\u27e7"  # "⟦?⟧": dibujo de una fuente sin letra conocida (no se inventa)
 
@@ -481,6 +482,7 @@ def _reagrupar_odl(blocks, words, elems, dibujos=_Dibujos()):
         return [q[0] - p[2] for k, (p, q) in enumerate(zip(ws, ws[1:]))
                 if q[0] > p[2] and not (k == 0 and MARCA_LISTA.match(p[4]))], ws
 
+    lineas = [ln["bbox"] for b in blocks for ln in b["lines"]]
     por_elem = {}                                # elemento -> [(bloque, linea, bbox, tamano)]
     for bi, b in enumerate(blocks):
         for li, ln in enumerate(b["lines"]):
@@ -530,10 +532,17 @@ def _reagrupar_odl(blocks, words, elems, dibujos=_Dibujos()):
             ref = sorted(internos + [g for g, m in entre if not m])
             med = ref[len(ref) // 2] if ref else 0
             h = max(fila[0][2][3] - fila[0][2][1], 0.1)
+            tope = ESPACIO_MAX * med if len(ref) > 1 else JUSTIFY_GAP_LLENA * h
             for k, ((gap, marca), a, c) in enumerate(zip(entre, fila, fila[1:])):
                 if gap < -1:
                     continue
-                if marca or dibujos.llenan(bordes[k], bordes[k + 1]) or ref and gap <= (JUSTIFY_GAP_LLENA * h if len(ref) == 1 else ESPACIO_MAX * med):
+                # los codigos de tres fotos en fila tambien estan a la misma distancia, y unirlos juntaba las tres
+                # columnas de debajo: si una linea cercana empieza en medio de un hueco enorme y pasa por debajo del
+                # trozo siguiente, es otra columna (no el "10" bajo el "9" de un indice ni otra palabra estirada)
+                otra = gap > JUSTIFY_GAP_LLENA * h and any(
+                    bordes[k][2] < x0 < bordes[k + 1][0] - 2 * h and x1 > bordes[k + 1][0]
+                    and 0.5 * h < abs(y0 - a[2][1]) <= 4 * h for x0, y0, x1, _ in lineas)
+                if marca or dibujos.llenan(bordes[k], bordes[k + 1]) or ref and gap <= tope and not otra:
                     links.append(((a[0], a[1]), (c[0], c[1])))
     return _fusionar(blocks, words, links, block_links, tipos)
 
@@ -1305,14 +1314,17 @@ class Page:
             cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
             for ri, ci, c in cells:
                 if c[0] <= cx <= c[2] and c[1] <= cy <= c[3]:
-                    filled[(ri, ci)] = filled.get((ri, ci), 0) + 1
+                    filled.setdefault((ri, ci), []).append(w[4])
                     break
         rows = {r for r, _ in filled}
         cols = {c for _, c in filled}
         # una "celda" con un parrafo entero es un recuadro de texto (aviso, pasos con vinetas):
-        # como tabla perderia su estructura; como texto queda igual que en el PDF
-        if max(filled.values(), default=0) > MAX_CELL_WORDS:
-            return False
+        # como tabla perderia su estructura; como texto queda igual que en el PDF. Una lista de fusibles
+        # ("2 | Valvula..., bomba... | 7,5") si es tabla: sus filas empiezan y acaban en un numero
+        if max(map(len, filled.values()), default=0) > MAX_CELL_WORDS:
+            filas = [[filled[k] for k in sorted(filled) if k[0] == r] for r in rows]
+            if sum(len(f) >= 3 and all(len(c) == 1 and NUMERO.match(c[0]) for c in (f[0], f[-1])) for f in filas) < 4:
+                return False
         return len(rows) >= 2 and len(cols) >= 2 and len(filled) >= len(cells) / 3
 
     # --- imagenes

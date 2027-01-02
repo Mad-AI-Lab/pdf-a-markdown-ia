@@ -56,5 +56,48 @@ class CeldasConRaya(Base):
             self.assertIn([a, b], filas, f"{a!r} sin su valor {b!r} en su fila:\n{md}")
 
 
+LARGA = ["Bomba de la fuente,", "luz del jardin, timbre", "de la puerta, motor de", "la persiana, riego de", "las macetas, reloj de",
+         "la cocina, radio del", "taller, farol de la", "entrada, campana del", "patio, ventilador del", "desvan, lampara de la", "escalera, horno chico"]
+
+
+def celda_larga(filas):
+    """Tres columnas con rayas; la segunda fila trae una celda de mas de 35 palabras."""
+    pg = ps.Pagina(ancho=420, alto=595)
+    pg.texto(40, 40, "Lista de la caja de prueba")
+    x, y, ys = [40, 80, 220, 270], 60, [60]
+    for a, textos, c in filas:
+        for k, t in enumerate(textos):
+            pg.texto(84, y + 11 + 10 * k, t, size=8)
+        medio = y + 6 + 5 * len(textos)
+        pg.texto(50, medio, a, size=8)
+        pg.texto(230, medio, c, size=8)
+        y += 10 * len(textos) + 6
+        ys.append(y)
+    for yy in ys:
+        raya(pg, x[0], yy, x[-1])
+    for xx in x:
+        vertical(pg, xx, ys[0], ys[-1])
+    pg.texto(40, y + 30, "Las piezas de repuesto se guardan en el taller.")
+    return pg
+
+
+class CeldaLarga(Base):
+    def tablas(self, filas):
+        r = self.convertir([celda_larga(filas)])
+        return [(r.out / "tables" / f"{i['id']}.md").read_text(encoding="utf-8")
+                for i in r.manifest["items"] if i["type"] == "table"]
+
+    def test_una_lista_numerada_con_sus_valores_es_tabla_aunque_una_celda_sea_larga(self):
+        [md] = self.tablas([("1", ["Campana"], "10"), ("2", LARGA, "7,5"), ("3", ["Farol"], "15"),
+                            ("4", ["Reloj"], "20"), ("5", ["Radio"], "25")])
+        filas = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in md.splitlines() if ln.startswith("|")]
+        self.assertIn(["3", "Farol", "15"], filas, md)
+        self.assertTrue(any(f[0] == "2" and f[-1] == "7,5" for f in filas), md)
+
+    def test_unos_pasos_con_un_parrafo_largo_siguen_siendo_texto(self):
+        self.assertEqual(self.tablas([("1", ["Campana"], "ver"), ("2", LARGA, "ver"), ("3", ["Farol"], "ver"),
+                                      ("4", ["Reloj"], "ver"), ("5", ["Radio"], "ver")]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
