@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import namedtuple
 from pathlib import Path
 
 # ----------------------------------------------------------------- dependencias
@@ -46,8 +47,8 @@ def _ensure(mod, pkg):
 pdfplumber = _ensure("pdfplumber", "pdfplumber")
 pdfium = _ensure("pypdfium2", "pypdfium2")
 import pypdfium2.raw as pdfium_c                       # noqa: E402
-from pdfminer.layout import (LTAnno, LTChar, LTFigure,  # noqa: E402
-                             LTTextBox, LTTextLine)
+from pdfminer.layout import (LTAnno, LTChar, LTCurve, LTFigure,  # noqa: E402
+                             LTImage, LTTextBox, LTTextLine)
 from PIL import Image                                  # noqa: E402
 
 # Ligaduras tipográficas (ﬁ, ﬂ…) a letras normales: así "filtro" se encuentra con grep.
@@ -67,6 +68,10 @@ JUSTIFY_GAP_RATIO = 1.35    # trozos de una linea justificada: hueco <= 1.35 x h
 JUSTIFY_GAP_MAX = 1.2       # ... y nunca mas de 1.2 x la altura de la letra (columnas: no se unen)
 JUSTIFY_GAP_LAST = 1.15     # entre dos palabras sueltas: <= 1.15 x el hueco anterior de esa linea
 JUSTIFY_GAP_COLUMNA = 2.5   # trozos DENTRO de una columna justificada: hueco <= 2.5 x la altura
+DIBUJO_MAX = 3.0            # dibujo pequeno dentro de una frase: ancho y alto <= 3 x la altura
+DIBUJO_HUECO = 0.8          # ... y llena el hueco: deja <= 0.8 x la altura a cada lado
+DIBUJOS_PLANO = 1000        # con mas trazos pequenos la pagina es un plano: no se buscan iconos
+JUSTIFY_GAP_CRUZA = 2.0     # hueco a media frase que una linea de encima del mismo bloque cruza
 JUSTIFY_GAP_LLENA = 5.0     # ... o <= 5 x la altura si los trozos llenan la columna hasta su borde
 SANGRIA_MAX = 2.5           # continuacion sangrada de un elemento de lista: sangria <= 2.5 x la altura
 SANGRIA_HUECO = 0.5         # ... y pegada a la linea de arriba (hueco <= 0.5 x la altura)
@@ -86,11 +91,120 @@ FIN_DE_FRASE = re.compile(r"^[^\W\d_]{2,}[a-záéíóúñüàèìòùçßäëï�
                             # (palabra de 4+ letras: no "Ref.ABC12", "Ajustes:Pantalla" ni "www.x.org")
 VINETAS_LISTA = "•●▪■◦‣∙·-–"
 MARCA_LISTA = re.compile(r"^(?:[%s]|\(?\d{1,3}[.)]|[a-z][.)])$" % re.escape(VINETAS_LISTA))
+# lo que puede sobresalir a la izquierda de su columna: marca de lista, apartado ("1.1", "A.", "(a)") o signo
+SALIENTE = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})+\.?|[A-Z][.)]|\([a-zA-Z]\)|[\u2190-\u21ff\u2500-\u27bf\ue000-\uf8ff])$")
+LETRAS_SUELTAS = re.compile(r"(?<!\S)[^\W\d_](?:\s+[^\W\d_]){5,}(?!\S)")    # "l i s t o n"
 CID = re.compile(r"\(cid:\d+\)")    # letra que pdfminer no sabe pasar a Unicode
 GLIFO_DESCONOCIDO = "\u27e6?\u27e7"  # "⟦?⟧": dibujo de una fuente sin letra conocida (no se inventa)
 
 
-def _unir_lineas_justificadas(blocks, words):
+# Un trozo de linea tal como lo da pdfminer. x0 y x1, de palabra a palabra; hueco, el mayor entre sus
+# palabras; huecos, todos menos el fijo de detras de la vineta (que no es de justificado); letras, sus
+# tamanos; marca, empieza un punto de lista; saliente, puede sobresalir de su columna; esp_ini y esp_fin,
+# el PDF escribe un espacio antes o despues.
+Trozo = namedtuple("Trozo", "bloque linea x0 x1 y0 y1 alto hueco huecos letras marca saliente esp_ini esp_fin texto")
+
+
+def _juntar_letras(blocks, words):
+    """"l i g e r o s": una palabra muy espaciada para llenar su linea, con espacios escritos entre sus
+    letras, es una sola palabra. Seis o mas letras minusculas seguidas que no sean una lista (a b c d).
+    Va al final, con las lineas ya unidas: pdfminer tambien parte la palabra por la mitad."""
+    for b in blocks:
+        for ln in b["lines"]:
+            texto = "".join(s["text"] for s in ln["spans"])
+            for m in reversed(list(LETRAS_SUELTAS.finditer(texto))):
+                junta = re.sub(r"\s+", "", m.group())
+                if not junta.islower() or list(junta) == sorted(set(junta)):
+                    continue
+                x0, y0, x1, y1 = ln["bbox"]
+                ws = sorted((w for w in words if w[5] == b["number"] and y0 <= (w[1] + w[3]) / 2 <= y1
+                             and x0 - 1 <= w[0] and w[2] <= x1 + 1), key=lambda w: w[0])
+                n = len(junta)
+                trozo = next((ws[k:k + n] for k in range(len(ws) - n + 1)
+                              if [w[4] for w in ws[k:k + n]] == list(junta)), None)
+                if not trozo:
+                    continue
+                nueva = (trozo[0][0], min(w[1] for w in trozo), trozo[-1][2], max(w[3] for w in trozo), junta, *trozo[0][5:])
+                fuera = set(trozo)
+                words = [nueva if w == trozo[0] else w for w in words if w == trozo[0] or w not in fuera]
+                pos = 0
+                for s in ln["spans"]:            # la palabra entera, en el tramo donde empieza
+                    a, z = max(m.start() - pos, 0), m.end() - pos
+                    pos += len(s["text"])
+                    if z > 0 and a < len(s["text"]):
+                        s["text"] = s["text"][:a] + (junta if pos - len(s["text"]) <= m.start() else "") + s["text"][z:]
+    return blocks, words
+
+
+class _Dibujos:
+    """Imagenes y trazos pequenos de la pagina (iconos, botones), buscables por la altura de su centro."""
+
+    def __init__(self, rects=()):
+        self.filas = {}
+        rects = [r for r in rects if 2 <= r[2] - r[0] <= 90 and 2 <= r[3] - r[1] <= 45]  # ni rayas ni marcos grandes
+        for r in rects if len(rects) <= DIBUJOS_PLANO else ():
+            self.filas.setdefault(int((r[1] + r[3]) / 20), []).append(r)
+
+    def cerca(self, y, h):
+        """Dibujos con el centro a la altura `y` de una linea de alto `h`."""
+        for k in range(int((y - 0.5 * h) / 10), int((y + 0.5 * h) / 10) + 1):
+            for r in self.filas.get(k, ()):
+                if abs((r[1] + r[3]) / 2 - y) <= 0.5 * h and r[3] - r[1] <= DIBUJO_MAX * h:
+                    yield r
+
+    def llenan(self, a, b):
+        """Un dibujo pequeno ocupa el hueco entre dos trozos de una linea (sus bbox): "vea [icono] en la tapa"."""
+        h = max(a[3] - a[1], 0.1)
+        rs = [r for r in self.cerca((a[1] + a[3]) / 2, h) if a[2] - 1 <= r[0] and r[2] <= b[0] + 1]
+        if not rs:
+            return False
+        x0, x1 = min(r[0] for r in rs), max(r[2] for r in rs)
+        return x1 - x0 <= DIBUJO_MAX * h and max(x0 - a[2], b[0] - x1) <= DIBUJO_HUECO * h
+
+    def marco(self, bb):
+        """Marco ajustado alrededor de un texto corto (una tecla dibujada: "[7 ZZ]"), o None."""
+        h = bb[3] - bb[1]
+        rs = [r for r in self.cerca((bb[1] + bb[3]) / 2, h) if r[0] <= bb[0] and bb[2] <= r[2]
+              and r[2] - r[0] <= bb[2] - bb[0] + 2 * h and r[3] - r[1] <= 2 * h]
+        return max(rs, key=lambda r: r[2] - r[0], default=None)
+
+
+def _unir_teclas(blocks, words, dibujos):
+    """"Toque la tecla [7 ZZ] para": el rotulo de una tecla dibujada es un bloque suelto, con otra
+    letra. Se mete en su frase si el texto de al lado esta pegado al marco. Las celdas de una tabla
+    tienen todas su marco: el texto vecino con marco no cuenta. Una letra minuscula sola es un
+    icono ("i" de informacion), no una tecla."""
+    if not dibujos.filas:
+        return blocks, words
+    lineas = []                                 # (bloque, linea, bbox de palabra a palabra, marco, empieza por marca de lista)
+    por_linea = {}
+    for w in words:
+        por_linea.setdefault((w[5], w[6]), []).append(w)
+    for bi, b in enumerate(blocks):
+        for li, ln in enumerate(b["lines"]):
+            ws = por_linea.get((b["number"], ln["_lno"]))
+            if ws:
+                bb = (min(w[0] for w in ws), ln["bbox"][1], max(w[2] for w in ws), ln["bbox"][3])
+                icono = len(ws) == 1 and len(ws[0][4]) == 1 and ws[0][4].islower()
+                marca = MARCA_LISTA.match(min(ws, key=lambda w: w[0])[4])
+                lineas.append((bi, li, bb, None if icono else dibujos.marco(bb), marca))
+    lineas.sort(key=lambda t: t[2][1] + t[2][3])
+    centros = [(t[2][1] + t[2][3]) / 2 for t in lineas]
+    links = []
+    for (bi, li, bb, m, _), y in zip(lineas, centros):
+        if not m:
+            continue
+        h = bb[3] - bb[1]
+        for bj, lj, o, mo, marca in lineas[bisect.bisect_left(centros, y - h):bisect.bisect_right(centros, y + h)]:
+            if not mo and abs((o[1] + o[3]) / 2 - y) <= 0.3 * max(h, o[3] - o[1]) and (
+                    -1 <= m[0] - o[2] <= DIBUJO_HUECO * h
+                    # "(9) [SCAN]" junto a "(11) [MENU]": la marca de lista abre la otra columna
+                    or -1 <= o[0] - m[2] <= DIBUJO_HUECO * h and not marca):
+                links.append(((bi, li), (bj, lj)))
+    return _fusionar(blocks, words, links, seguir=True) if links else (blocks, words)
+
+
+def _unir_lineas_justificadas(blocks, words, dibujos=_Dibujos()):
     """pdfminer parte una linea JUSTIFICADA cuando el espacio ensanchado va seguido de una letra
     estrecha (t, f, i, l, I): "• Do not modify" | "the fuel system." | "Installation, and"
     acaban en bloques distintos y el orden de lectura los descoloca. Se vuelven a unir los trozos
@@ -99,7 +213,7 @@ def _unir_lineas_justificadas(blocks, words):
     by_line = {}
     for w in words:
         by_line.setdefault((w[5], w[6]), []).append(w)
-    info = []                                   # (indice bloque, indice linea, x0, x1, y0, y1, h, hueco max)
+    info = []
     for bi, b in enumerate(blocks):
         for li, ln in enumerate(b["lines"]):
             ws = sorted(by_line.get((b["number"], ln["_lno"]), []), key=lambda w: w[0])
@@ -107,51 +221,73 @@ def _unir_lineas_justificadas(blocks, words):
                 continue
             gaps = [q[0] - p[2] for p, q in zip(ws, ws[1:]) if q[0] > p[2]]
             y0, y1 = ln["bbox"][1], ln["bbox"][3]
-            info.append((bi, li, ws[0][0], ws[-1][2], y0, y1, max(y1 - y0, 0.1), max(gaps, default=0.0),
-                         max(s["size"] for s in ln["spans"])))
-    info.sort(key=lambda t: ((t[4] + t[5]) / 2, t[2]))
+            texto = "".join(s["text"] for s in ln["spans"])
+            marca = bool(MARCA_LISTA.match(ws[0][4]))
+            info.append(Trozo(bi, li, ws[0][0], ws[-1][2], y0, y1, max(y1 - y0, 0.1), max(gaps, default=0.0),
+                              gaps[1:] if marca else gaps, {s["size"] for s in ln["spans"] if s["text"].strip()},
+                              marca, marca or bool(SALIENTE.match(texto.strip())),
+                              texto[:1].isspace(), texto[-1:].isspace(), texto.strip()))
+    info.sort(key=lambda t: ((t.y0 + t.y1) / 2, t.x0))
     links = []
     used = set()
     columnas = _columnas(blocks)
+    vecinas = _columnas_de_lineas(blocks)
+    bordes = columnas + _columnas_de_lineas(blocks, 2)
     for i, a in enumerate(info):
         if i in used:
             continue
         grupo = [a]
         for j in range(i + 1, len(info)):
             c = info[j]
-            if (c[4] + c[5]) / 2 - (a[4] + a[5]) / 2 > 0.3 * a[6]:
+            if (c.y0 + c.y1) / 2 - (a.y0 + a.y1) / 2 > 0.3 * a.alto:
                 break
-            if (abs(c[4] - a[4]) <= 0.3 * a[6] and abs(c[5] - a[5]) <= 0.3 * a[6]
-                    and abs(c[8] - a[8]) <= 0.6 and j not in used):
+            if (abs(c.y0 - a.y0) <= 0.3 * a.alto and abs(c.y1 - a.y1) <= 0.3 * a.alto
+                    and _misma_letra(a.letras, c.letras) and j not in used):
                 grupo.append(c)
                 used.add(j)
         if len(grupo) < 2:
             continue
-        grupo.sort(key=lambda t: t[2])
+        grupo.sort(key=lambda t: t.x0)
+        ini = None           # primer trozo de la linea que se esta uniendo
         last = 0.0           # hueco del ultimo enlace de esta linea: en texto justificado son iguales
         for p, q in zip(grupo, grupo[1:]):
-            gap = q[2] - p[3]
-            refs = [g for g in (p[7], q[7]) if g > 0]
+            gap = q.x0 - p.x1
+            refs = [g for g in (p.hueco, q.hueco) if g > 0]
             if refs:
                 limit = JUSTIFY_GAP_RATIO * min(refs)
             elif last:
                 limit = JUSTIFY_GAP_LAST * last     # dos palabras sueltas: "lit" | "if"
             else:
-                limit = JUSTIFY_GAP_RATIO * 0.35 * p[6]
-            if 0 < gap and (gap <= limit and gap <= JUSTIFY_GAP_MAX * p[6]
-                            or gap <= JUSTIFY_GAP_COLUMNA * p[6] and _en_columna(columnas, p, q)
-                            or gap <= JUSTIFY_GAP_LLENA * p[6] and _llena_columna(columnas, grupo, p, q)):
-                links.append(((p[0], p[1]), (q[0], q[1])))
-                last = gap
+                limit = JUSTIFY_GAP_RATIO * 0.35 * p.alto
+            if p.esp_fin and q.esp_ini and not _empieza_otra(bordes, q):
+                limit *= 2                          # un espacio escrito a cada lado del hueco
+            dibujo = dibujos.llenan((p.x0, p.y0, p.x1, p.y1), (q.x0, q.y0, q.x1, q.y1)) and not _empieza_otra(bordes, q)
+            if 0 < gap and (dibujo or gap <= min(limit, JUSTIFY_GAP_MAX * p.alto)
+                            or gap <= JUSTIFY_GAP_COLUMNA * p.alto and _en_columna(columnas, p, q)
+                            # mismo hueco que el anterior, y p no toca ya el borde derecho de su columna
+                            or last and abs(gap - last) <= 0.6 and not _empieza_otra(bordes, q)
+                            and not _acaba_columna(info, p)
+                            or gap <= JUSTIFY_GAP_CRUZA * p.alto and _huecos_iguales(info, grupo, p, q)
+                            and not _empieza_otra(bordes, q)
+                            or gap <= JUSTIFY_GAP_CRUZA * p.alto and _sigue_la_frase(blocks, p, q)
+                            and not _empieza_otra(bordes, q) and not _acaba_columna(info, p)
+                            or gap <= JUSTIFY_GAP_LLENA * p.alto and (
+                                _llena_columna(columnas, grupo, p, q) or _llena_columna(vecinas, grupo, p, q, info))):
+                links.append(((p.bloque, p.linea), (q.bloque, q.linea)))
+                last = 0.0 if dibujo else gap
+                ini = ini or p
+                # la linea ya recompuesta sirve de columna a las de debajo, que pueden venir igual de rotas
+                vecinas.append((ini.x0, ini.y0 - 3 * p.alto, q.x1, q.y1 + 3 * p.alto))
             else:
-                last = 0.0
+                last, ini = 0.0, None
     return _fusionar(blocks, words, links)
 
 
-def _fusionar(blocks, words, links, block_links=(), tipos=None):
+def _fusionar(blocks, words, links, block_links=(), tipos=None, seguir=False):
     """Junta trozos: cada enlace de `links` une dos lineas (y sus bloques) en una; cada enlace de
     `block_links` solo pone dos bloques en uno. `tipos`: indice de bloque -> tipo de OpenDataLoader
-    ("paragraph", "heading"...), que el bloque resultante guarda en "_odl"."""
+    ("paragraph", "heading"...), que el bloque resultante guarda en "_odl". `seguir`: las lineas
+    conservan su numero ("_lno") porque otra pasada las va a seguir juntando."""
     tipos = tipos or {}
     if not links and not block_links:
         for bi, b in enumerate(blocks):
@@ -221,6 +357,7 @@ def _fusionar(blocks, words, links, block_links=(), tipos=None):
         for lno, ln in enumerate(new_lines):
             for old in ln.pop("_olds"):
                 remap[old] = (number, lno)
+            ln["_lno"] = lno
         bbox = (min(blocks[m]["bbox"][0] for m in members), min(blocks[m]["bbox"][1] for m in members),
                 max(blocks[m]["bbox"][2] for m in members), max(blocks[m]["bbox"][3] for m in members))
         nb = {"type": 0, "number": number, "bbox": bbox, "lines": new_lines}
@@ -235,6 +372,8 @@ def _fusionar(blocks, words, links, block_links=(), tipos=None):
     for k, ws in per_line.items():
         for wno, w in enumerate(sorted(ws, key=lambda w: w[0])):
             new_words.append((*w[:5], k[0], k[1], wno))
+    if seguir:
+        return out, new_words
     for b in out:
         for ln in b["lines"]:
             ln.pop("_lno", None)
@@ -306,22 +445,22 @@ def _elemento(elems, bb):
     return None if best is None else best[1]
 
 
-def _con_odl(blocks, words, elems):
+def _con_odl(blocks, words, elems, dibujos=_Dibujos()):
     """Bloques con OpenDataLoader (reagrupados por sus parrafos) y bloques que no tocan ningun
     elemento suyo (cabeceras, margenes, lo que no reconoce), que siguen las reglas propias."""
     fuera = {b["number"] for b in blocks
              if all(_elemento(elems, ln["bbox"]) is None for ln in b["lines"])}
     out, out_w = _reagrupar_odl([b for b in blocks if b["number"] not in fuera],
-                                [w for w in words if w[5] not in fuera], elems)
+                                [w for w in words if w[5] not in fuera], elems, dibujos)
     if fuera:
         sin, sin_w = _unir_lineas_justificadas([b for b in blocks if b["number"] in fuera],
-                                               [w for w in words if w[5] in fuera])
+                                               [w for w in words if w[5] in fuera], dibujos)
         sin, sin_w = _unir_sangrias(sin, sin_w)
         out, out_w = sorted(out + sin, key=lambda b: b["number"]), out_w + sin_w
     return out, out_w
 
 
-def _reagrupar_odl(blocks, words, elems):
+def _reagrupar_odl(blocks, words, elems, dibujos=_Dibujos()):
     """Junta las lineas segun los parrafos de OpenDataLoader (`elems`: [(tipo, rect de pagina)]).
     Lineas del mismo elemento son un bloque. Trozos de la misma linea (misma altura) del mismo
     elemento son una linea si cumplen la regla del texto justificado: en una linea todos los
@@ -376,22 +515,25 @@ def _reagrupar_odl(blocks, words, elems):
             if len(fila) < 2:
                 continue
             fila.sort(key=lambda t: t[2][0])
-            internos, bordes = [], []
+            internos, bordes, puntos = [], [], []
             for t in fila:
                 g, ws = espacios(t[0], t[1])
                 internos += g
                 # de palabra a palabra: la caja de la linea incluye el espacio final ("palabra ")
-                bordes.append((ws[0][0], ws[-1][2]) if ws else (t[2][0], t[2][2]))
+                x0, x1 = (ws[0][0], ws[-1][2]) if ws else (t[2][0], t[2][2])
+                bordes.append((x0, t[2][1], x1, t[2][3]))
+                puntos.append(bool(ws and MARCA_LISTA.match(ws[0][4])))
                 if t is fila[0]:                 # primer trozo que es solo una marca de lista
-                    marca0 = bool(ws and MARCA_LISTA.match(ws[0][4]) and not g)
-            entre = [(bordes[k + 1][0] - bordes[k][1], k == 0 and marca0) for k in range(len(fila) - 1)]
+                    marca0 = puntos[0] and not g
+            # si lo de al lado es otro punto de lista, es otra columna: "(9) Canal     (11) Menu"
+            entre = [(bordes[k + 1][0] - bordes[k][2], k == 0 and marca0 and not puntos[1]) for k in range(len(fila) - 1)]
             ref = sorted(internos + [g for g, m in entre if not m])
             med = ref[len(ref) // 2] if ref else 0
             h = max(fila[0][2][3] - fila[0][2][1], 0.1)
-            for (gap, marca), a, c in zip(entre, fila, fila[1:]):
+            for k, ((gap, marca), a, c) in enumerate(zip(entre, fila, fila[1:])):
                 if gap < -1:
                     continue
-                if marca or ref and gap <= (JUSTIFY_GAP_LLENA * h if len(ref) == 1 else ESPACIO_MAX * med):
+                if marca or dibujos.llenan(bordes[k], bordes[k + 1]) or ref and gap <= (JUSTIFY_GAP_LLENA * h if len(ref) == 1 else ESPACIO_MAX * med):
                     links.append(((a[0], a[1]), (c[0], c[1])))
     return _fusionar(blocks, words, links, block_links, tipos)
 
@@ -406,27 +548,106 @@ def _columnas(blocks):
     return out
 
 
+def _misma_letra(a, b):
+    """Los dos trozos tienen texto del mismo tamano. Se miran todos sus tamanos: una vineta ("•" de
+    11 con texto de 10) o un signo ("›››") de otra letra no separa la frase."""
+    return any(abs(x - y) <= 0.6 for x in a for y in b)
+
+
+def _empieza_otra(columnas, q):
+    """q empieza un punto de lista o esta en el borde izquierdo de una columna."""
+    return q.marca or any(abs(c[0] - q.x0) <= 0.5 * q.alto and c[1] <= (q.y0 + q.y1) / 2 <= c[3] for c in columnas)
+
+
+def _acaba_columna(info, p):
+    """Otra linea cercana acaba en el mismo borde derecho que p: p ya es el final de su linea."""
+    return any(abs(o.x1 - p.x1) <= 1 and 0.5 * p.alto < abs(o.y0 - p.y0) <= 4 * p.alto for o in info)
+
+
+def _fila_de_tabla(info, trozos):
+    """Los trozos de la linea son celdas: todos los siguientes al primero empiezan en mayuscula o
+    numero, o en la misma x que los de otra linea cercana que no dice lo mismo."""
+    a, resto = trozos[0], trozos[1:]
+    if all(t.texto[0].isupper() or t.texto[0].isdigit() for t in resto):
+        return True
+    filas = {}
+    for o in info:
+        if 0.5 * a.alto < abs(o.y0 - a.y0) <= 4 * a.alto:
+            filas.setdefault(round(o.y0), []).append(o)
+    return any(all(any(abs(o.x0 - t.x0) <= 1 and o.texto != t.texto for o in f) for t in resto) for f in filas.values())
+
+
+def _huecos_iguales(info, grupo, p, q):
+    """p y q son parte de tres palabras sueltas seguidas a la misma distancia exacta, que siguen en minuscula y no
+    son una tabla: es una linea justificada aunque no se vea su columna ("Carros   pintados   con")."""
+    i = grupo.index(p)
+    return any(len(t) == 3 and abs((t[1].x0 - t[0].x1) - (t[2].x0 - t[1].x1)) <= 0.3
+               and not any(c.hueco for c in t) and t[1].texto[0].islower() and t[2].texto[0].islower() and not _fila_de_tabla(info, t)
+               for t in (grupo[max(i - 1, 0):i + 2], grupo[i:i + 3]))
+
+
+def _sigue_la_frase(blocks, p, q):
+    """q sigue la frase de p (p no acaba en signo y q empieza en minuscula) y la linea de encima, del
+    mismo bloque que p, pasa de largo por el hueco: no es la separacion entre dos columnas."""
+    if not (p.texto[-1].isalpha() and q.texto[0].islower()):
+        return False
+    return any(0 <= p.y0 - ln["bbox"][3] <= 0.6 * p.alto and ln["bbox"][0] <= p.x1
+               and ln["bbox"][2] >= (q.x0 + q.x1) / 2 for ln in blocks[p.bloque]["lines"])
+
+
+def _columnas_de_lineas(blocks, minimo=1):
+    """Columnas vistas por sus lineas, de cualquier bloque: lineas cercanas que acaban en el mismo
+    borde derecho y empiezan en el mismo izquierdo (o con la sangria de una lista: el punto sale mas a
+    la izquierda que su continuacion). Sirve cuando pdfminer reparte un parrafo en varios bloques o el
+    texto rodea un dibujo. Incluye tres lineas por encima y por debajo. Puede salir de una sola linea:
+    por eso solo vale si ademas todos los huecos son iguales (`iguales` en _llena_columna)."""
+    lineas = sorted((ln["bbox"] for b in blocks for ln in b["lines"]), key=lambda r: r[1])
+    abiertas, out = [], []                      # [x0, y0, x1, y1, altura, lineas]
+    for x0, y0, x1, y1 in lineas:
+        h = y1 - y0
+        if x1 - x0 < 6 * h:
+            continue
+        for c in [c for c in abiertas if y0 - c[3] > 3 * h]:
+            abiertas.remove(c)
+            out.append(c)
+        c = next((c for c in abiertas if abs(c[2] - x1) <= 1 and abs(c[0] - x0) <= SANGRIA_MAX * h), None)
+        if c:
+            c[0], c[3], c[5] = min(c[0], x0), max(c[3], y1), c[5] + 1
+        else:
+            abiertas.append([x0, y0, x1, y1, h, 1])
+    return [(c[0], c[1] - 3 * c[4], c[2], c[3] + 3 * c[4]) for c in out + abiertas if c[5] >= minimo]
+
+
 def _en_columna(columnas, p, q):
     """Los trozos p y q (misma linea base) caben dentro de una columna justificada (de cualquier
     bloque: en "• Para   lavar   la rueda de" la columna es el bloque del tercer trozo). Asi, en
     columnas estrechas, una palabra separada por un espacio muy ensanchado se une aunque el hueco
     sea grande; dos columnas no se unen (la otra queda fuera del ancho)."""
-    y = (p[4] + p[5]) / 2
-    return any(x0 - 1 <= p[2] and q[3] <= x1 + 1 and y0 <= y <= y1 for x0, y0, x1, y1 in columnas)
+    y = (p.y0 + p.y1) / 2
+    return any(x0 - 1 <= p.x0 and q.x1 <= x1 + 1 and y0 <= y <= y1 for x0, y0, x1, y1 in columnas)
 
 
-def _llena_columna(columnas, grupo, p, q):
+def _llena_columna(columnas, grupo, p, q, iguales=None):
     """Los trozos de la linea que caben en la columna de p y q la llenan: el primero empieza en su
     borde izquierdo (con la sangria de una lista, o sobresaliendo como el numero "1." de una
     sangria francesa) y el ultimo acaba en el derecho. Es una linea justificada con muy pocas
-    palabras ("enciende   la   luz"): sus huecos son enormes, pero no son dos columnas."""
-    y = (p[4] + p[5]) / 2
-    margen = SANGRIA_MAX * p[6]
+    palabras ("enciende   la   luz"): sus huecos son enormes, pero no son dos columnas. Solo
+    sobresale una marca de lista: la ultima palabra de la columna vecina ("gire   la") tambien
+    queda a esa distancia, y unirla mezclaba las dos columnas. `iguales` (las lineas de la pagina):
+    ademas, todos los huecos de la linea miden lo mismo (como minimo dos), que es lo que hace el
+    justificado, y los trozos no son las celdas de una tabla."""
+    y = (p.y0 + p.y1) / 2
+    margen = SANGRIA_MAX * p.alto
+    borde = 0.5 * p.alto if iguales else 1
     for x0, y0, x1, y1 in columnas:
-        if not (x0 - margen <= p[2] and q[3] <= x1 + 1 and y0 <= y <= y1):
+        dentro = [g for g in grupo if x0 - (margen if g.saliente else 1) <= g.x0 and g.x1 <= x1 + borde]
+        if not (p in dentro and q in dentro and y0 <= y <= y1):
             continue
-        dentro = [g for g in grupo if x0 - margen <= g[2] and g[3] <= x1 + 1]
-        if abs(dentro[0][2] - x0) <= margen and dentro[-1][3] >= x1 - 1.5:
+        huecos = [b.x0 - a.x1 for a, b in zip(dentro, dentro[1:])] + [h for g in dentro for h in g.huecos]
+        if iguales and (len(huecos) < 2 or max(huecos) - min(huecos) > 0.6):
+            continue
+        if abs(dentro[0].x0 - x0) <= margen and dentro[-1].x1 >= x1 - 1.5 and not (
+                iguales and _fila_de_tabla(iguales, dentro)):
             return True
     return False
 
@@ -737,12 +958,14 @@ class Page:
         def box(o):
             return self._r(o.x0 + mx0, H - o.y1 + my0, o.x1 + mx0, H - o.y0 + my0)
 
-        boxes = []
+        boxes, trazos = [], []
 
         def walk(obj):
             for o in obj:
                 if isinstance(o, LTTextBox):
                     boxes.append(o)
+                elif isinstance(o, (LTImage, LTCurve)):
+                    trazos.append(box(o))
                 elif isinstance(o, LTFigure):
                     walk(o)
         walk(layout)
@@ -847,12 +1070,15 @@ class Page:
                     lines.append({"bbox": box(tl), "spans": spans, "dir": (1, 0), "wmode": 0, "_lno": lno})
             if lines:
                 blocks.append({"type": 0, "number": bno, "bbox": box(tb), "lines": lines})
+        dibujos = _Dibujos(trazos)
+        blocks, words = _unir_teclas(blocks, words, dibujos)
         elems = self.parent._odl_pagina(self.number, pl, H, mx0, my0, self._off) if blocks else None
         if elems:
-            blocks, words = _con_odl(blocks, words, elems)
+            blocks, words = _con_odl(blocks, words, elems, dibujos)
         else:
-            blocks, words = _unir_lineas_justificadas(blocks, words)
+            blocks, words = _unir_lineas_justificadas(blocks, words, dibujos)
             blocks, words = _unir_sangrias(blocks, words)
+        blocks, words = _juntar_letras(blocks, words)
         self._rotated_lines(rotated, blocks, words, box, dup, len(boxes))
         self._text = (blocks, words)
         # tablas y dibujos usaran los objetos de la pagina: se sacan ya del analisis hecho
