@@ -166,6 +166,7 @@ LABEL_MAX_CHARS = 15         # longitud maxima de una llamada/cota
 INLINE_GAP = 8               # pt: una marca a menos de esto de una palabra de su linea es una vineta
 HIDDEN_GAP = 12              # pt: trozo sin marco tan cerca de un dibujo con marco = parte escondida
 PROSE_WORDS = 3              # palabras de una linea de texto corrido (no una llamada de dibujo)
+SENTENCE_WORDS = 5           # desde aqui, una linea que sobresale de un dibujo es una frase y no su rotulo
 INLINE_TABLE_MAX_ROWS = 40  # tablas mayores solo se referencian en la pagina
 INDEX_INLINE_PAGES = 40      # hasta N paginas el mapa de paginas va tambien dentro del INDICE
 VECTOR_RENDER_DPI = 200      # planos/esquemas vectoriales: nitidez para cotas y bornes
@@ -799,6 +800,39 @@ def fig_notice(b):
     return notice_start(labels[0], True) if labels else None
 
 
+def holds_line(fig, line, raw):
+    """La linea es un texto de dentro del dibujo. Un icono o una tecla en medio de una frase ("vea
+    [icono] en la tapa") tambien puede tener el centro de la linea, pero la frase sale por los lados.
+    De un dibujo alto solo se libra una frase: los codigos de tres fotos seguidas son sus etiquetas."""
+    if not center_in(line, fig):
+        return False
+    if max(fig.x0 - line.x0, line.x1 - fig.x1) <= line.height:
+        return True
+    return fig.height > 3 * line.height and len(re.findall(r"\b[^\W\d_]{2,}\b", raw)) < SENTENCE_WORDS
+
+
+def joined_rules(drawings):
+    """Rayas horizontales de la pagina. Una raya puede venir dibujada en varios trozos pegados."""
+    rows = []
+    for q in sorted((pymupdf.Rect(d["rect"]) for d in drawings), key=lambda q: q.y0):
+        if q.height >= 3:
+            continue
+        if rows and q.y0 - rows[-1][0].y0 < 1:
+            rows[-1].append(q)
+        else:
+            rows.append([q])
+    out = []
+    for row in rows:
+        last = None
+        for q in sorted(row, key=lambda q: q.x0):
+            if last and q.x0 - last.x1 <= 1:     # a mano: "|" no cuenta los rectangulos sin grosor
+                last = out[-1] = pymupdf.Rect(last.x0, min(last.y0, q.y0), max(last.x1, q.x1), max(last.y1, q.y1))
+            else:
+                last = q
+                out.append(q)
+    return out
+
+
 def boxes_with_title(page, drawings, blocks):
     """Zonas que un aviso puede ocupar sin fondo de color: marcos dibujados y barras de titulo con
     una raya de cierre del mismo ancho. Solo seran aviso si empiezan por su palabra."""
@@ -823,6 +857,28 @@ def boxes_with_title(page, drawings, blocks):
             if any(o["kind"] == "head" and center_in(o["rect"], r) and SECTION_HEAD.search(o["raw"]) for o in blocks):
                 continue                     # la raya cierra la pagina, no el aviso
         if r.get_area() <= limit:
+            boxes.append({"rect": r, "fill": "marco"})
+    # titulo escrito entre dos rayas ("IMPORTANTE") y raya de cierre del mismo ancho: el aviso son
+    # todos los parrafos de en medio. Si la raya siguiente ya es la de otro aviso, no hay cierre.
+    titles = [b["rect"] for b in blocks if b["kind"] in ("text", "head") and lone_notice(b["raw"])]
+    if not titles:
+        return boxes
+    heads = titles + [b["rect"] for b in blocks if b["kind"] == "head" and not lone_notice(b["raw"])]
+    foot = page.rect.y1 - page.rect.height * MARGIN_RATIO    # mas abajo, la raya es la del pie de pagina
+    rules = [q for q in joined_rules(drawings) if q.width >= CALLOUT_MIN_W and q.y0 < foot]
+
+    def opens(q, t):
+        return 0 <= t.y0 - q.y1 + 2 <= t.height and q.x0 <= t.x0 and q.x1 >= t.x1
+
+    for t in titles:
+        top = [q for q in rules if opens(q, t)]
+        below = sorted((q for q in rules if top and q.y0 >= t.y1 - 2 and abs(q.x0 - top[0].x0) < 4
+                        and abs(q.x1 - top[0].x1) < 4), key=lambda q: q.y0)
+        below = [q for i, q in enumerate(below) if not i or q.y0 - below[i - 1].y1 > 3]
+        if len(below) < 2 or below[0].y0 - t.y1 > t.height or any(opens(below[1], o) for o in heads if o is not t):
+            continue
+        r = pymupdf.Rect(top[0].x0, top[0].y0, top[0].x1, below[1].y1)
+        if r.get_area() <= limit and not any(center_in(o, r) for o in heads if o is not t):
             boxes.append({"rect": r, "fill": "marco"})
     return boxes
 
@@ -888,10 +944,15 @@ def join_boxes(blocks, boxes):
         if x["fill"] == "marco":
             x["in"] = in_reading_order(x["in"], x)
         last = x
-        while alone(last, True):
+        while True:
+            # acaba en palabra cortada ("des-"): su otra mitad esta en la columna siguiente, a la altura que sea
+            cut = last["in"] and re.search(r"[^\W\d_]-$", (last["in"][-1].get("raw") or "").strip())
+            if not (cut or alone(last, True)):
+                break
             nxt = [y for y in boxes if id(y) not in used and not y["title"] and y["in"] and y["fill"] == x["fill"]
-                   and -1 <= y["rect"].x0 - last["rect"].x1 < COLUMN_GAP_MAX and alone(y, False)
-                   and y["rect"].y0 <= last["rect"].y0 + 3     # la continuacion empieza arriba, no mas abajo
+                   and -1 <= y["rect"].x0 - last["rect"].x1 < COLUMN_GAP_MAX
+                   and (cut and first_raw(y["in"])[:1].islower() or alone(y, False)
+                        and y["rect"].y0 <= last["rect"].y0 + 3)     # la continuacion empieza arriba, no mas abajo
                    and (y["fill"] != "marco" or CONTINUES.match(first_raw(y["in"])))]
             if not nxt:
                 break
@@ -2774,7 +2835,7 @@ def convert(pdf_path: Path, out_root: Path, dpi: int, completo: bool, ocr: "OCR"
                         raw = " ".join(rest)
                         md = md_escape_text(raw)
                 # dentro de una figura: pasa a ser etiqueta de la figura
-                host = next((f for f in fig_label_zones if center_in(lr, f["rect"])), None)
+                host = next((f for f in fig_label_zones if holds_line(f["rect"], lr, raw)), None)
                 # solo numeros o codigos ("C", "4x", "12x"): una palabra suelta es texto o tabla
                 if (host is None and len(raw) <= LABEL_MAX_CHARS and n_lines == 1
                         and not re.search(r"[^\W\d_]{4}", raw)
