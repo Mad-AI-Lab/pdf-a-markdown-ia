@@ -4,6 +4,7 @@ Textos inventados.
 Ejecutar desde la raiz del repositorio:
     python -m unittest discover -s tests -v
 """
+import copy
 import os
 import sys
 import unittest
@@ -306,6 +307,55 @@ class AvisoEntreRayas(unittest.TestCase):
     def test_la_raya_de_arriba_del_aviso_siguiente_no_es_el_cierre(self):
         otro = self.BLOQUES + [bloque(289, 505, 380, 519, "IMPORTANTE", "head"), bloque(92, 530, 500, 542, "Use guantes.")]
         self.assertEqual(self.zonas([342, 363, 500, 521], otro), [])
+
+
+class CodigosDeFoto(unittest.TestCase):
+    """Tres fotos en fila con su código y su texto debajo: OpenDataLoader lo da todo como un párrafo."""
+
+    def test_los_codigos_de_tres_fotos_no_juntan_sus_columnas(self):
+        bloques, palabras = [], []
+        for n, (x, frase) in enumerate([(40, ("Abra la tapa del filtro", "antes de la limpieza.")),
+                                        (217, ("Cierre la llave del agua", "con la mano derecha.")),
+                                        (393, ("Guarde la caja en un", "lugar seco y fresco."))]):
+            lineas = []
+            for lno, (x0, y, x1, texto) in enumerate([(x + 120, 100, x + 162, f"FOTO0{n}1"),
+                                                      (x, 112, x + 162, frase[0]), (x, 122, x + 150, frase[1])]):
+                lineas.append({"bbox": (x0, y, x1, y + 10), "dir": (1, 0), "wmode": 0, "_lno": lno,
+                               "spans": [{"text": texto, "font": "F", "size": 10.0, "flags": 0, "bbox": (x0, y, x1, y + 10)}]})
+                ws = texto.split()
+                paso = (x1 - x0) / len(ws)
+                palabras += [(x0 + k * paso, y, x0 + (k + 1) * paso - 3, y + 10, w, n, lno, k) for k, w in enumerate(ws)]
+            bloques.append({"type": 0, "number": n, "lines": lineas, "bbox": (x, 100, x + 162, 132)})
+        # todo en un parrafo, o los codigos en el suyo y el texto de cada columna en otro
+        for elems in ([(39, 99, 556, 133)], [(39, 99, 556, 111), (39, 111, 203, 133), (216, 111, 380, 133), (392, 111, 556, 133)]):
+            out, _ = M._reagrupar_odl(copy.deepcopy(bloques), palabras, [("paragraph", e) for e in elems])
+            self.assertEqual(len(out), 3, [["".join(s["text"] for s in l["spans"]) for l in b["lines"]] for b in out])
+
+    def junta(self, filas):
+        """Cada fila es una lista de trozos (x0, x1, texto), cada uno en su bloque; todo un mismo parrafo."""
+        bloques, palabras = [], []
+        for f, trozos in enumerate(filas):
+            y = 100 + 12 * f
+            for x0, x1, texto in trozos:
+                n = len(bloques)
+                caja = (x0, y, x1, y + 10)
+                bloques.append({"type": 0, "number": n, "bbox": caja, "lines": [
+                    {"bbox": caja, "dir": (1, 0), "wmode": 0, "_lno": 0,
+                     "spans": [{"text": texto, "font": "F", "size": 10.0, "flags": 0, "bbox": caja}]}]})
+                palabras.append((x0, y, x1, y + 10, texto, n, 0, 0))
+        out, _ = M._reagrupar_odl(bloques, palabras, [("paragraph", (30, 99, 560, 101 + 12 * len(filas)))])
+        return [" ".join("".join(s["text"] for s in l["spans"]).strip() for l in b["lines"]) for b in out]
+
+    def test_el_indice_no_pierde_la_pagina_al_pasar_de_la_9_a_la_10(self):
+        # los puntos llegan como otro trozo: todos los huecos de la fila son iguales
+        out = self.junta([[(40, 90, "Limpieza"), (160, 230, "general"), (300, 305, "9")],
+                          [(40, 90, "Guardado"), (157, 227, "general"), (294, 305, "10")]])
+        self.assertIn("Limpieza general 9", " ".join(out).replace("  ", " "), out)
+
+    def test_dos_lineas_seguidas_muy_estiradas_no_se_parten(self):
+        out = self.junta([[(40, 70, "Pulse"), (140, 150, "el"), (220, 250, "timbre")],
+                          [(40, 65, "hasta"), (128, 138, "que"), (201, 250, "conteste")]])
+        self.assertEqual(" ".join(" ".join(out).split()), "Pulse el timbre hasta que conteste", out)
 
 
 if __name__ == "__main__":
